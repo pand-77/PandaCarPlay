@@ -78,5 +78,4 @@ with open("App/Info.plist", "wb") as f:
     plistlib.dump(info, f)
 
 print("All source patches applied and verified (1024x496).")
-
-# retry batch 1 attempt 1 (after #1-#3 cancelled by GitHub)
+# retry batch 1 attempt 2 (after run #4 cancelled by GitHub)
