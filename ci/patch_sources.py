@@ -57,9 +57,10 @@ import re as _re
 if os.environ.get("PANDA_BUILD_SEQUENCE"):
     seq = max(1, int(os.environ["PANDA_BUILD_SEQUENCE"]))
 else:
-    raw_bn = os.environ.get("BUILD_NUMBER") or "1"
+    # Codemagic YAML 工作流用 PROJECT_BUILD_NUMBER（对应项目构建序号），兼容非 YAML 的 BUILD_NUMBER
+    raw_bn = os.environ.get("PROJECT_BUILD_NUMBER") or os.environ.get("BUILD_NUMBER") or "1"
     bn = int(raw_bn) if str(raw_bn).strip().isdigit() else 1
-    off_raw = os.environ.get("PANDA_VERSION_OFFSET") or "0"
+    off_raw = os.environ.get("PANDA_VERSION_OFFSET") or "2"
     off = int(off_raw) if str(off_raw).strip().lstrip("-").isdigit() else 0
     seq = max(1, bn - off)
 short_ver = f"{1 + (seq - 1) // 10}.{(seq - 1) % 10}"
@@ -67,6 +68,8 @@ assert _re.fullmatch(r"\d+\.\d+", short_ver), f"非法版本号: {short_ver}"
 info["CFBundleShortVersionString"] = short_ver
 info["CFBundleVersion"] = str(seq)
 print(f"Version set: short={short_ver}, build={seq}")
+with open(os.path.join(ROOT, "version-info.txt"), "w") as vf:
+    vf.write(f"PROJECT_BUILD_NUMBER={os.environ.get('PROJECT_BUILD_NUMBER')}\nBUILD_NUMBER={os.environ.get('BUILD_NUMBER')}\nseq={seq}\nshort={short_ver}\n")
 with open(info_path, "wb") as f:
     plistlib.dump(info, f)
 
