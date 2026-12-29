@@ -2601,12 +2601,6 @@ extension ReceiverViewController {
         return controller
     }
 
-    private func wallpaperPage() -> SettingsPageController {
-        let controller = page(CWL("CarPlay 壁纸")) { [unowned self] in self.wallpaperSections() }
-        controller.onAppear = { [weak self] in self?.loadWallpaperSnapshot() }
-        return controller
-    }
-
     private func wallpaperSections() -> [SettingsSection] {
         var sections: [SettingsSection] = []
 
@@ -2767,7 +2761,7 @@ extension ReceiverViewController {
                         guard let self else { return }
                         self.importingWallpaper = false
                         self.reloadVisibleSettings()
-                        self.alert(CWL("更换壁纸失败"), self.describeWallpaperError(error))
+                        self.alert(CWL("更换壁纸失败"), error.localizedDescription)
                     }
                 case .success:
                     Thread.sleep(forTimeInterval: 0.5)

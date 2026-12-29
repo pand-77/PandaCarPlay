@@ -47,6 +47,15 @@ enum CarPlayWallpaperService {
         let error: String?
     }
 
+    enum EditError: Error, LocalizedError {
+        case message(String)
+        var errorDescription: String? {
+            switch self {
+            case .message(let text): return text
+            }
+        }
+    }
+
     private static let directoryCacheKey = "pandaWallpaperFullCachePath"
 
     private static let privateFrameworks = [
@@ -74,10 +83,10 @@ enum CarPlayWallpaperService {
         let creator = unsafeBitCast(sym, to: Creator.self)
         guard let rawArray = creator(data as CFData, nil, 1, nil) else { return nil }
         // CPBitmapCreateImagesFromData 遵循 CoreFoundation Create 规则（+1），用 takeRetainedValue 交由 ARC 平衡释放。
-        let array = Unmanaged<CFArray>.fromOpaque(rawArray).takeRetainedValue()
+        let array = Unmanaged<CFArray>.fromOpaque(UnsafeRawPointer(rawArray)).takeRetainedValue()
         guard CFArrayGetCount(array) > 0,
               let valuePointer = CFArrayGetValueAtIndex(array, 0) else { return nil }
-        let cgImage = Unmanaged<CGImage>.fromOpaque(OpaquePointer(valuePointer)).takeUnretainedValue()
+        let cgImage = Unmanaged<CGImage>.fromOpaque(valuePointer).takeUnretainedValue()
         return UIImage(cgImage: cgImage)
     }
 

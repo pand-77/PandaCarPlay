@@ -150,6 +150,11 @@ assert '.page(CWL("日志"), icon: ("doc.text.fill", .systemGray))' in vc, "设�
 assert "func stopGracefully" in nr and "TEARDOWN" in nr and "tearDownConnectionsOnQueue" in nr, "缺少手动停止时的优雅 TEARDOWN"
 assert "sameDevice.stopAndLog()" in vc and "manualStopToken == stopToken" in vc and "receiver.stopGracefully" in vc, "手动停止未先关 AirPlay 再拆 iAP2"
 assert "endpointRemoved" in read("App/DirectAccessoryTransport.m"), "iAP2 端点销毁未核对返回值"
+assert vc.count("func wallpaperPage()") == 1, "wallpaperPage 重复声明"
+ws = read("App/CarPlayWallpaperService.swift")
+assert "enum EditError: Error, LocalizedError" in ws, "壁纸 EditError 类型缺失"
+assert "fromOpaque(UnsafeRawPointer(rawArray))" in ws and "fromOpaque(valuePointer)" in ws, "壁纸 CFArray/CGImage 指针转换错误"
+assert "describeWallpaperError(" not in vc, "VC 引用了不存在的 describeWallpaperError"
 ent = read("ci/entitlements.plist")
 for key in ("platform-application", "com.apple.private.security.no-container",
             "com.apple.security.exception.files.absolute-path.read-write"):
