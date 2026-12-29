@@ -60,7 +60,7 @@ else:
     # Codemagic YAML 工作流用 PROJECT_BUILD_NUMBER（对应项目构建序号），兼容非 YAML 的 BUILD_NUMBER
     raw_bn = os.environ.get("PROJECT_BUILD_NUMBER") or os.environ.get("BUILD_NUMBER") or "1"
     bn = int(raw_bn) if str(raw_bn).strip().isdigit() else 1
-    off_raw = os.environ.get("PANDA_VERSION_OFFSET") or "2"
+    off_raw = os.environ.get("PANDA_VERSION_OFFSET") or "3"
     off = int(off_raw) if str(off_raw).strip().lstrip("-").isdigit() else 0
     seq = max(1, bn - off)
 short_ver = f"{1 + (seq - 1) // 10}.{(seq - 1) % 10}"
@@ -134,6 +134,7 @@ assert "onCfmotoMediaSize" in vc and "negotiatedCarSize" in vc, "车机协商尺
 assert "车辆名称与按钮" in vc and "从照片选择图标" in vc, "1.5 车辆名称与按钮入口缺失"
 assert ".field(CWL(\"车机 IP（留空自动）\"), pandaAddressField)" in vc, "车机 IP 输入框未放进设置页"
 assert 'nameField.text ?? "panda"' in vc and '"Panda"' in vc.split("legacyDefaults")[1].split("]")[0], "默认车辆名称未改为 panda"
+assert "screen: screen, viewer: viewer" not in vc and "runAutoRestart(step: step + 1, level: level, count: count)" in vc, "runAutoRestart 递归参数残留"
 assert "CarPlay 壁纸" in vc and "设置深色壁纸" in vc and "同时设置深色和浅色" in vc, "CarPlay 换壁纸入口缺失"
 assert "guard !importingWallpaper else { return }" in vc and "CarPlay 运行中，停止后才能更换壁纸" not in vc, "壁纸页不得限制 CarPlay 运行中更换"
 wallpaper = read("App/CarPlayWallpaperService.swift")

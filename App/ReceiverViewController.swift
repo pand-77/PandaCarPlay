@@ -2160,7 +2160,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 if step < 3 {
                     self.log(CWL("自动重启第 {1} 步没起来，换个间隔再试", ["\(step)"]))
-                    self.runAutoRestart(step: step + 1, screen: screen, viewer: viewer, level: level, count: count)
+                    self.runAutoRestart(step: step + 1, level: level, count: count)
                 } else {
                         self.endAutoRestartWindow()
                     self.log(CWL("自动重启连续 3 次没把 CarPlay 起来，请手动点一次「启动 CarPlay」"))

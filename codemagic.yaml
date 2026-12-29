@@ -5,7 +5,7 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       vars:
-        PANDA_VERSION_OFFSET: "2"
+        PANDA_VERSION_OFFSET: "3"
     scripts:
       - name: Select Xcode 16 if available
         script: |
@@ -48,7 +48,7 @@ workflows:
       - name: Build unsigned Release payload (arm64)
         script: |
           set -o pipefail
-          V=$(python3 -c 'import os; s=os.environ.get("PANDA_BUILD_SEQUENCE"); n=int(os.environ.get("PROJECT_BUILD_NUMBER") or os.environ.get("BUILD_NUMBER") or 1); o=int(os.environ.get("PANDA_VERSION_OFFSET") or 2); b=int(s) if s else max(1,n-o); b=max(1,b); print(f"{1+(b-1)//10}.{(b-1)%10} {b}")')
+          V=$(python3 -c 'import os; s=os.environ.get("PANDA_BUILD_SEQUENCE"); n=int(os.environ.get("PROJECT_BUILD_NUMBER") or os.environ.get("BUILD_NUMBER") or 1); o=int(os.environ.get("PANDA_VERSION_OFFSET") or 3); b=int(s) if s else max(1,n-o); b=max(1,b); print(f"{1+(b-1)//10}.{(b-1)%10} {b}")')
           SHORT_VERSION=$(echo "$V" | awk '{print $1}')
           BUILD_SEQ=$(echo "$V" | awk '{print $2}')
           echo "Building version $SHORT_VERSION ($BUILD_SEQ)"
