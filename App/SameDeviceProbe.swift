@@ -65,8 +65,9 @@ final class SameDeviceProbe {
         controlConnected = true
         stage(CWL("CarPlay 控制连接已建立，正在协商会话"))
     }
-    private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = true) throws {
-        // 手机已经在这个车机网络里时，不必再把 SSID/密码塞给 iOS；带错的话 iOS 会去连别的网络而不来连 7000。
+    private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool = false) throws {
+        // 本机回环 CarPlay（sameDevice）手机本来就已连在当前 Wi-Fi 上，0x4301 里只给 IP+端口即可。
+        // 若带 Wi-Fi 组且表单密码为空/不对，iOS 会按错误密码（或开放网络）覆盖家 Wi-Fi 的凭据，停止/退后台后掉网并报密码错误。
         let wifi = includeWiFi
             ? try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
             : nil
@@ -149,9 +150,8 @@ final class SameDeviceProbe {
             // 旧写法直接 return 会漏掉 requested=true，会话会被“未启动”判定杀掉。
             // 已连上就不用再请求，但要把 requested 置真，表明会话已经启动。
             if controlConnected || (!expectsLocalControl && requested) { requested = true; return }
-            // SSID 空着时不要把 Wi-Fi 组塞进配件消息：AccessoryMessages.WiFi 会以
-            // "数据格式错误：Wi-Fi name, password or channel" 直接抛错，整条会话就起不来。
-            try requestSession(configuration, includeWiFi: !configuration.ssid.isEmpty)
+            // 本机回环 CarPlay 手机已连在当前网络，一律不带 Wi-Fi 组（避免覆盖 iOS 保存的系统 Wi-Fi 密码）。
+            try requestSession(configuration, includeWiFi: false)
             if !requested && expectsLocalControl {
                 let run = generation
                 for delay in [3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0, 30.0] {

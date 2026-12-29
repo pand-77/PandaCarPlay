@@ -157,6 +157,8 @@ assert "fromOpaque(UnsafeRawPointer(rawArray))" in ws and "fromOpaque(valuePoint
 assert "describeWallpaperError(" not in vc, "VC 引用了不存在的 describeWallpaperError"
 assert "squareOpaqueIconPNG" in vc and "UIGraphicsBeginImageContextWithOptions(size, true, 1.0)" in vc, "车辆图标未固定为 8-bit RGB 不透明 PNG"
 assert "UIGraphicsImageRenderer(size: size, format: format).pngData" not in vc, "vehicleIconPNG 仍用扩展范围 Renderer"
+sdp = read("App/SameDeviceProbe.swift")
+assert "try requestSession(configuration, includeWiFi: false)" in sdp and "includeWiFi: !configuration.ssid.isEmpty" not in sdp, "本机 CarPlay 不得携带 Wi-Fi 组覆盖系统密码"
 ent = read("ci/entitlements.plist")
 for key in ("platform-application", "com.apple.private.security.no-container",
             "com.apple.security.exception.files.absolute-path.read-write"):
