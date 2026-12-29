@@ -371,7 +371,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         // 人在输密码/开着设置页时不许后台动作：一收键盘就没法把预设填完。
         guard !isTypingInField, presentedViewController == nil else { return }
-        guard running == false, wantsAutoRecovery, !restartingAutomatically else { return }
+        guard running == false, wantsAutoRecovery, !userStopped, !restartingAutomatically else { return }
         guard autoRestartAttempt == 0 else { return }
         startRecovery(reason: CWL("会话看门狗：CarPlay 没在跑"))
     }
@@ -929,7 +929,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self?.hideFullscreen()
         }
         receiver.onFailure = { [weak self] in
-            guard let self else { return }
+            guard let self, self.running, !self.userStopped else { return }
             let reason = CWL("CarPlay 接收端报错")
             self.wantsAutoRecovery = true
             // 保留后台层（保活/画中画），否则系统马上把 App 挂起，重启定时器跑不起来
@@ -943,8 +943,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
         sameDevice.onFinished = { [weak self] message in
-            self?.stop(CWL("同屏连接结束：{1}", [String(describing: message)]))
-            self?.statusLabel.text = message
+            guard let self, self.running, !self.userStopped else { return }
+            self.stop(CWL("同屏连接结束：{1}", [String(describing: message)]))
+            self.statusLabel.text = message
         }
         wifiPathMonitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
@@ -1006,7 +1007,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         HotspotAutoStart.shared.begin()
         BackgroundRefresh.shared.onWake = { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.running, !self.userStopped else { return }
             if self.keepAliveSwitch.isOn, !self.keepAlive.isRunning, self.keepAlive.start() {
                 self.log(CWL("后台刷新被系统唤醒，静音保活已重新拉起"))
             }
@@ -1057,6 +1058,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UserDefaults.standard.set(hotspotAutoStartSwitch.isOn, forKey: "hotspotAutoStart")
         hotspotAutoStartEnabled = hotspotAutoStartSwitch.isOn
         HotspotAutoStart.shared.setEnabled(hotspotAutoStartSwitch.isOn)
+        if hotspotAutoStartSwitch.isOn { HotspotAutoStart.shared.begin() }
         HotspotAutoStart.shared.resume()
         log(CWL("车机热点自动连接：{1}", [hotspotAutoStartSwitch.isOn ? CWL("已开启") : CWL("已关闭")]))
     }
@@ -1536,11 +1538,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             negotiatedCarSize = nil
             refreshCarSizeLabels()
             stop(CWL(restartingAutomatically ? "自动重建 CarPlay（内部重启）" : "点了停止/切换按钮"))
-            // 手动停止后给一段冷却：60 秒内不再自动连回去，避免"刚停又弹回来"；
-            // 冷却结束若车机热点还在，会自己再连一次，不用人盯着。
             if !restartingAutomatically {
-                HotspotAutoStart.shared.pause(for: 60)
-                log(CWL("手动停止：60 秒内不再自动连接，之后车机热点还在就会再试"))
+                log(CWL("手动停止：自动重连、热点探测与后台唤醒已全部关闭，需手动再启动"))
             }
             return
         }
@@ -1618,6 +1617,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if keepAliveSwitch.isOn { keepAlive.start() }
         view.endEditing(true)
         userStopped = false
+        HotspotAutoStart.shared.begin(); HotspotAutoStart.shared.resume()
+        BackgroundRefresh.shared.resumeScheduling()
         running = true; sessionStartedAt = Date(); setEditing(false)
         applyLayoutMode(animated: true)
         // 新会话开始先清空上一轮残留的「已连接/投屏中」状态条文字。
@@ -1740,6 +1741,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !keepAlive.isRunning { _ = keepAlive.start() }
         } else {
             pictureInPicture.stop(); keepAlive.stop()
+            if !restartingAutomatically {
+                // 停止投屏即全部停下：关死自动恢复、热点 10930 探测、已排队的重建步骤与系统后台唤醒。
+                userStopped = true
+                wantsAutoRecovery = false
+                cancelLockedRetry()
+                HotspotAutoStart.shared.halt()
+                BackgroundRefresh.shared.cancelAll()
+            }
         }
         skippedLocalVideo = false
         hideFullscreen()
@@ -1790,7 +1799,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func stepPictureInPictureRecovery() {
-        guard running, pictureInPictureTiming.selectedSegmentIndex != 0 else { return }
+        guard running, !userStopped, pictureInPictureTiming.selectedSegmentIndex != 0 else { return }
         if pictureInPicture.isActive { return }
         guard UIApplication.shared.applicationState == .background else { return }
         if pipRecoveryAttempts >= 40 {
@@ -1800,7 +1809,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if !keepAlive.isRunning { _ = keepAlive.start() }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.running else { return }
+            guard let self, self.running, !self.userStopped else { return }
             if self.pictureInPicture.isActive { return }
             self.preparePictureInPictureSource()
             _ = self.pictureInPicture.start()
@@ -1979,13 +1988,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 锁屏期间重建失败后每 15 秒再试一次：iOS 对新会话有限制，早一秒晚一秒都不同，
     /// 一直试到成功或回前台为止，免得整段时间都干等解锁。
     private func scheduleLockedRetry() {
-        guard UIApplication.shared.applicationState != .active, lockedRetryCount < 30, lockedRetryWork == nil else { return }
+        guard !userStopped, UIApplication.shared.applicationState != .active, lockedRetryCount < 30, lockedRetryWork == nil else { return }
         lockedRetryCount += 1
         log(CWL("锁屏时还没起来：1.5 秒后再试（第 {1} 次，最多 30 次）", ["\(lockedRetryCount)"]))
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.lockedRetryWork = nil
-            guard !self.running, UIApplication.shared.applicationState != .active else { return }
+            guard !self.userStopped, !self.running, UIApplication.shared.applicationState != .active else { return }
             self.recoveryAttempts = 0
             self.lastRecoveryAttemptAt = .distantPast
             self.log(CWL("锁屏重试开始：第 {1} 次就地重建", ["\(self.lockedRetryCount)"]))
@@ -2002,6 +2011,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func verifySessionAfterKeepAlive() {
+        if userStopped { return }
         if running {
             let idle = Date().timeIntervalSince(lastSessionActivityAt)
             guard idle > 12 else { return }
@@ -2016,6 +2026,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 意外断连后的自动恢复：带次数上限和最短间隔，避免坏环境下无限重启空转。
     /// 后台/锁屏时先排队，回到前台立刻补一次（挂起期间定时器不会跑）。
     private func startRecovery(reason: String) {
+        guard !userStopped else { return }
         guard Date().timeIntervalSince(lastRecoveryAttemptAt) > 3 else { return }
         // 手机根本没连 Wi-Fi（也没记住过车机地址）：重试多少次都起不来，只会一直空转、
         // 还把界面锁成「取消连接」。等 Wi-Fi 真连上、热点探测再叫醒。
@@ -2143,7 +2154,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         autoRestartAttempt = step
         log(CWL("自动重启第 {1} 步：{2} 秒后重建 CarPlay 会话", ["\(step)", String(format: "%.1f", delay)]))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
+            guard let self, !self.userStopped else { return }
             guard !self.running else {
                 self.log(CWL("自动重启第 {1} 步：会话已在运行，跳过", ["\(step)"]))
                 return
@@ -2158,7 +2169,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             // 1.6 秒就核验：CarPlay 会话本身约 1 秒起来，起不来就赶紧换下一个间隔，
             // 否则三步串下来要等十几秒（用户感知就是「断了好久才回来」）。
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.userStopped else { return }
                 if self.running {
                         self.endAutoRestartWindow()
                     self.wantsAutoRecovery = false

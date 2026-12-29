@@ -17,6 +17,7 @@ final class BackgroundRefresh {
 
     private var registered = false
     private var inflight: Set<String> = []
+    private var cancelled = false
 
     private init() {}
 
@@ -32,6 +33,7 @@ final class BackgroundRefresh {
 
     /// 每次进后台都重新排一次，越靠后的请求越容易被系统执行。
     func schedule() {
+        guard !cancelled else { return }
         let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshID)
         refresh.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         let cast = BGProcessingTaskRequest(identifier: Self.castID)
@@ -47,7 +49,24 @@ final class BackgroundRefresh {
         }
     }
 
+    /// 手动停止投屏：取消已排入系统的刷新/处理任务，不再在后台被系统唤醒拉起保活。
+    func cancelAll() {
+        cancelled = true
+        for identifier in [Self.refreshID, Self.castID] {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        }
+    }
+
+    /// 开始新一轮投屏：恢复后台任务登记资格。
+    func resumeScheduling() {
+        cancelled = false
+    }
+
     private func handle(_ task: BGTask, identifier: String) {
+        if cancelled {
+            task.setTaskCompleted(success: false)
+            return
+        }
         schedule()
         guard inflight.insert(identifier).inserted else {
             task.setTaskCompleted(success: false)

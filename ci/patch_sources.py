@@ -159,6 +159,11 @@ assert "squareOpaqueIconPNG" in vc and "UIGraphicsBeginImageContextWithOptions(s
 assert "UIGraphicsImageRenderer(size: size, format: format).pngData" not in vc, "vehicleIconPNG 仍用扩展范围 Renderer"
 sdp = read("App/SameDeviceProbe.swift")
 assert "try requestSession(configuration, includeWiFi: false)" in sdp and "includeWiFi: !configuration.ssid.isEmpty" not in sdp, "本机 CarPlay 不得携带 Wi-Fi 组覆盖系统密码"
+assert "HotspotAutoStart.shared.halt()" in vc and "BackgroundRefresh.shared.cancelAll()" in vc, "手动停止未彻底关闭热点探测与后台唤醒"
+assert "guard !userStopped else { return }" in vc and "guard !self.userStopped else { return }" in vc, "自动恢复/重建队列缺少 userStopped 守卫"
+assert vc.count("guard let self, self.running, !self.userStopped else { return }") >= 3, "onFailure/onFinished/后台唤醒缺少运行状态守卫"
+assert "func halt()" in read("App/HotspotAutoStart.swift") and "guard enabled, !halted else { return }" in read("App/HotspotAutoStart.swift"), "HotspotAutoStart 缺少 halt 实现"
+assert "func cancelAll()" in read("App/BackgroundRefresh.swift") and "cancel(taskRequestWithIdentifier:" in read("App/BackgroundRefresh.swift"), "BackgroundRefresh 缺少 cancelAll 实现"
 ent = read("ci/entitlements.plist")
 for key in ("platform-application", "com.apple.private.security.no-container",
             "com.apple.security.exception.files.absolute-path.read-write"):

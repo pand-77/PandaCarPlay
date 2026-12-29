@@ -24,12 +24,13 @@ final class HotspotAutoStart {
     }
 
     private let queue = DispatchQueue(label: "guodutongxun.panda.hotspot")
-    private let monitor = NWPathMonitor()
+    private var monitor = NWPathMonitor()
     private var timer: DispatchSourceTimer?
     private var lastProbe = Date.distantPast
     private var lastTrigger = Date.distantPast
     private var pausedUntil = Date.distantPast
     private var began = false
+    private var halted = false
 
     /// 暂停自动起流一段时间。
     /// 用在两种场合：用户手动点了停止（别立刻又替他连回去）、
@@ -63,19 +64,38 @@ final class HotspotAutoStart {
 
     func begin() {
         queue.async { [self] in
+            halted = false
             guard !began else { return }
             began = true
-            monitor.pathUpdateHandler = { [weak self] path in
-                guard let self, path.status == .satisfied else { return }
-                self.queue.async { self.probeNow(force: true) }
-            }
-            monitor.start(queue: queue)
-            let source = DispatchSource.makeTimerSource(queue: queue)
-            source.schedule(deadline: .now() + 5, repeating: 12)
-            source.setEventHandler { [weak self] in self?.probeNow(force: false) }
-            source.resume()
-            timer = source
+            startMonitorAndTimer()
             probeNow(force: true)
+        }
+    }
+
+    private func startMonitorAndTimer() {
+        // 被取消过的 NWPathMonitor 不能再次 start，每次重新创建。
+        monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, path.status == .satisfied else { return }
+            self.queue.async { self.probeNow(force: true) }
+        }
+        monitor.start(queue: queue)
+        timer?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 5, repeating: 12)
+        source.setEventHandler { [weak self] in self?.probeNow(force: false) }
+        source.resume()
+        timer = source
+    }
+
+    /// 手动停止投屏：彻底停掉 12 秒探测定时器、网络变化监听与冷却期状态，不再发任何 10930 探测包。
+    func halt() {
+        queue.async { [self] in
+            halted = true
+            began = false
+            pausedUntil = .distantPast
+            timer?.cancel(); timer = nil
+            monitor.cancel()
         }
     }
 
@@ -85,7 +105,7 @@ final class HotspotAutoStart {
     }
 
     private func probeNow(force: Bool) {
-        guard enabled else { return }
+        guard enabled, !halted else { return }
         let now = Date()
         // 暂停期内一次都不探：既不触发，也不打日志，免得看起来像"一直在尝试"。
         if now < pausedUntil { return }
