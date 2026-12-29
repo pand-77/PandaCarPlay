@@ -1,0 +1,80 @@
+workflows:
+  panda-ios16:
+    name: panda-ios16
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    scripts:
+      - name: Select Xcode 16 if available
+        script: |
+          set -e
+          ls -d /Applications/Xcode*.app || true
+          FOUND=""
+          for pat in '/Applications/Xcode_16.4.app' '/Applications/Xcode-16.4.app' '/Applications/Xcode_16*.app' '/Applications/Xcode-16*.app'; do
+            for d in $pat; do
+              if [ -d "$d" ]; then FOUND="$d"; break; fi
+            done
+            if [ -n "$FOUND" ]; then break; fi
+          done
+          if [ -n "$FOUND" ]; then
+            echo "Selecting $FOUND"
+            sudo xcode-select -s "$FOUND"
+          else
+            echo "No Xcode 16.x directory found, keeping current default xcode-select"
+          fi
+          xcodebuild -version
+          xcode-select -p
+
+      - name: Apply iOS 16, 1024x496 and Bundle ID patches (asserted)
+        script: python3 ci/patch_sources.py
+
+      - name: Extract MFi identity from official public release
+        script: |
+          set -euo pipefail
+          mkdir -p /tmp/mfi_extract
+          curl -fL --retry 3 --connect-timeout 20 \
+            "https://github.com/CuiQiang0328/PandaCarPlay/releases/download/v1.3.3-223/PandaCarPlay-1.3.3-223-unsigned.ipa" \
+            -o /tmp/official.ipa
+          unzip -p /tmp/official.ipa Payload/TDSCarKit.app/certificate.p7b > /tmp/mfi_extract/certificate.p7b
+          unzip -p /tmp/official.ipa Payload/TDSCarKit.app/leaf.cer > /tmp/mfi_extract/leaf.cer
+          unzip -p /tmp/official.ipa Payload/TDSCarKit.app/private.x963 > /tmp/mfi_extract/private.x963
+          test -s /tmp/mfi_extract/certificate.p7b
+          test -s /tmp/mfi_extract/leaf.cer
+          test -s /tmp/mfi_extract/private.x963
+          ls -lh /tmp/mfi_extract
+
+      - name: Build unsigned Release payload (arm64)
+        script: |
+          set -o pipefail
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -derivedDataPath build 2>&1 | tee build.log
+
+      - name: Stage identity, embed entitlements and package IPA
+        script: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -d "$APP"
+          APP_BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/Info.plist")
+          EXT_BID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APP/PlugIns/PandaActivity.appex/Info.plist")
+          echo "App Bundle ID: $APP_BID, Extension Bundle ID: $EXT_BID"
+          test "$APP_BID" = "com.hanlinzhou.PandaTest"
+          test "$EXT_BID" = "com.hanlinzhou.PandaTest.PandaActivity"
+          cp /tmp/mfi_extract/certificate.p7b "$APP/certificate.p7b"
+          cp /tmp/mfi_extract/leaf.cer "$APP/leaf.cer"
+          cp /tmp/mfi_extract/private.x963 "$APP/private.x963"
+          strip -x "$APP/TDSCarKit"
+          strip -x "$APP/PlugIns/PandaActivity.appex/PandaActivity"
+          codesign --force --sign - --entitlements ci/entitlements.plist "$APP/TDSCarKit"
+          codesign --force --sign - --entitlements ci/entitlements.plist "$APP/PlugIns/PandaActivity.appex/PandaActivity"
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          IPA="PandaCarPlay-1.3.3-ios16-unsigned.ipa"
+          cd out && zip -qry -9 "../$IPA" Payload
+          cd ..
+          ls -lh "$IPA"
+
+    artifacts:
+      - PandaCarPlay-1.3.3-ios16-unsigned.ipa
+      - build.log
