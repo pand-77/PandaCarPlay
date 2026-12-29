@@ -321,9 +321,48 @@ final class NativeReceiver {
         #endif
         localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
         touchSlots.reset()
+        tearDownConnectionsOnQueue()
+    }
+    private func tearDownConnectionsOnQueue() {
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
         sessions.values.forEach { $0.media?.stop() }; sessions.removeAll()
+    }
+
+    /// 手动停止投屏：先经加密 RTSP 控制通道发服务端 TEARDOWN（明确结束会话，区别于网络闪断的自动重连），
+    /// 等报文发出后再关闭 socket 和媒体会话。内部自动重建（preserveBackground）仍走原 stop() 不变。
+    func stopGracefully(completion: @escaping () -> Void) {
+        queue.async { [weak self] in
+            guard let self else { DispatchQueue.main.async { completion() }; return }
+            let stopGen = UUID()
+            self.generation = stopGen
+            self.listener?.cancel(); self.listener = nil
+            self.cfmoto62.stop()
+            self.localSkipping = false; self.keyframeWantedSince = nil; self.keyframeLastSent = nil; self.keyframeAttempts = 0
+            self.touchSlots.reset()
+            DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
+
+            var sentCount = 0
+            for (id, connection) in self.connections {
+                guard let state = self.sessions[id], let cipher = state.cipher else { continue }
+                let target = state.sessionTarget.isEmpty ? "rtsp://\(state.peerAddress)" : state.sessionTarget
+                let requestText = "TEARDOWN \(target) RTSP/1.0\r\nCSeq: 999001\r\nContent-Length: 0\r\n\r\n"
+                if let wire = try? cipher.encrypt(Data(requestText.utf8)) {
+                    connection.send(content: wire, completion: .contentProcessed { _ in })
+                    sentCount += 1
+                }
+            }
+            if sentCount > 0 {
+                self.log(CWL("已向手机发送 CarPlay 会话结束请求（TEARDOWN ×{1}）", [String(sentCount)]))
+            }
+            self.queue.asyncAfter(deadline: .now() + (sentCount > 0 ? 0.35 : 0.0)) { [weak self] in
+                guard let self else { DispatchQueue.main.async { completion() }; return }
+                if self.generation == stopGen {
+                    self.tearDownConnectionsOnQueue()
+                }
+                DispatchQueue.main.async { completion() }
+            }
+        }
     }
     private final class SessionState {
         var parser = RTSPParser()
@@ -332,6 +371,7 @@ final class NativeReceiver {
         var verify: PairVerify?
         var cipher: ControlCipher?
         var media: CarPlayMediaSession?
+        var sessionTarget = ""
         var peerAddress = ""
         init(credentials: AirPlayCredentials?) {
             if let credentials {
@@ -382,6 +422,7 @@ final class NativeReceiver {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
         case ("OPTIONS", _): return RTSPResponse()
         case ("SETUP", _):
+            state.sessionTarget = request.target
             guard state.cipher != nil, let secret = state.verify?.mediaSecret else {
                 throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
             }

@@ -49,8 +49,8 @@ assert pbx.count("com.hanlinzhou.PandaTest") >= 2, "Bundle ID 未正确替换"
 info_path = os.path.join(ROOT, "App/Info.plist")
 with open(info_path, "rb") as f:
     info = plistlib.load(f)
-info["CFBundleDisplayName"] = "panda"
-info["CFBundleName"] = "panda"
+info["CFBundleDisplayName"] = "Panda"
+info["CFBundleName"] = "Panda"
 # 版本从 1.0 开始，每构建一次 +0.1（1.0, 1.1 ... 1.9, 2.0 ...）。
 # Codemagic 每次构建导出按 workflow 递增的 BUILD_NUMBER；若 workflow 历史计数不为 1，可用 PANDA_VERSION_OFFSET 校准。
 import re as _re
@@ -140,6 +140,16 @@ assert "guard !importingWallpaper else { return }" in vc and "CarPlay 运行中�
 wallpaper = read("App/CarPlayWallpaperService.swift")
 assert "writeToCPBitmapFile:flags:" in wallpaper and "CarPlayWallpaper" in wallpaper, "CarPlay 壁纸写入服务不完整"
 assert "CarPlayWallpaperService.swift" in pbx, "壁纸服务未加入工程编译列表"
+assert "CPBitmapCreateImagesFromData" in wallpaper and "AppSupport.framework" in wallpaper, "缺少 CPBitmap 预览解码"
+assert "Library/Caches/MappedImageCache/com.apple.CarPlayApp.wallpaper-images" in wallpaper, "壁纸缓存路径缺少 MappedImageCache"
+assert "pairings.keys.sorted()" not in wallpaper and "pairings.allKeys" in wallpaper, "设备列表顺序未对齐 AirWall allKeys"
+yaml_text = read("codemagic.yaml")
+assert 'test "$DISPLAY_NAME" = "Panda"' in yaml_text and 'IPA="Panda-${SHORT_VERSION}.ipa"' in yaml_text, "打包名称未改为 Panda-版本号"
+assert info["CFBundleDisplayName"] == "Panda" and info["CFBundleName"] == "Panda", "App 名称未设为 Panda"
+assert '.page(CWL("日志"), icon: ("doc.text.fill", .systemGray))' in vc, "设置页缺少日志入口"
+assert "func stopGracefully" in nr and "TEARDOWN" in nr and "tearDownConnectionsOnQueue" in nr, "缺少手动停止时的优雅 TEARDOWN"
+assert "sameDevice.stopAndLog()" in vc and "manualStopToken == stopToken" in vc and "receiver.stopGracefully" in vc, "手动停止未先关 AirPlay 再拆 iAP2"
+assert "endpointRemoved" in read("App/DirectAccessoryTransport.m"), "iAP2 端点销毁未核对返回值"
 ent = read("ci/entitlements.plist")
 for key in ("platform-application", "com.apple.private.security.no-container",
             "com.apple.security.exception.files.absolute-path.read-write"):

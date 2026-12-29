@@ -76,11 +76,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private static let customVehicleIconKey = "customVehicleButtonPNG"
     private var customVehicleIcon: Data? { UserDefaults.standard.data(forKey: Self.customVehicleIconKey) }
     private var importingVehicleIcon = false
-    private static let wallpaperPairingKey = "pandaWallpaperPairingKey"
+    private static let wallpaperPairingKey = "pandaWallpaperPairingKey.v2"
     private var wallpaperSelectedKey: String?
     private var wallpaperSnapshot: CarPlayWallpaperService.Snapshot?
     private var wallpaperLoading = false
     private var importingWallpaper = false
+    private var manualStopToken = UUID()
     private var pendingWallpaperMode: CarPlayWallpaperService.Mode?
     /// 0 = off, 1 = when leaving the app, 2 = as soon as CarPlay shows.
     private let pictureInPictureTiming = ChoiceMenu(items: [CWL("关闭"), CWL("离开 App 时"), CWL("出画面后立即")])
@@ -1625,6 +1626,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UIApplication.shared.isIdleTimerDisabled = true
         let startupID = UUID()
         localStartupID = startupID
+        manualStopToken = UUID()
         receiver.onListening = { [weak self] port in
             guard let self, self.running, self.localStartupID == startupID else { return }
             var live = config; live.port = port
@@ -1750,7 +1752,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             log(CWL("小窗还在：保留最后一帧继续喂，等回连"))
         }
         updatePreviewCover()
-        receiver.onListening = nil; sameDevice.stop(); receiver.stop()
+        receiver.onListening = nil
+        if preserveBackground {
+            sameDevice.stop(); receiver.stop()
+        } else {
+            // 手动停止：先让 AirPlay 会话干净结束并关闭接收，再销毁本机 iAP2 配件（避免先拔 iAP2 让系统当成闪断挂起会话）。
+            let stopToken = UUID()
+            manualStopToken = stopToken
+            receiver.stopGracefully { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    guard let self, self.manualStopToken == stopToken, !self.running else { return }
+                    self.sameDevice.stopAndLog()
+                }
+            }
+        }
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
         applyLayoutMode(animated: true)
@@ -2484,6 +2500,9 @@ extension ReceiverViewController {
                 SettingsSection(CWL("后台运行"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › Panda」中打开「锁定时允许 CarPlay」。后台可用静音音频保活，也可按「画中画开启时机」使用画中画保持运行；后台运行会增加耗电。"), [
                     .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                     .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
+                ]),
+                SettingsSection(CWL("诊断信息"), [
+                    .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() }
                 ])
             ]
         }
@@ -2582,142 +2601,187 @@ extension ReceiverViewController {
         return controller
     }
 
-    private func wallpaperSections() -> [SettingsSection] {
-        guard let snapshot = wallpaperSnapshot else {
-            let hint = UILabel()
-            hint.text = CWL("正在读取 CarPlay 壁纸信息…")
-            return [SettingsSection([.note(hint)])]
-        }
-        if let error = snapshot.error {
-            let hint = UILabel()
-            hint.text = error
-            return [
-                SettingsSection([.note(hint)]),
-                SettingsSection([.action(CWL("重新读取"), icon: ("arrow.clockwise", .systemBlue)) { [unowned self] in
-                    self.wallpaperSnapshot = nil
-                    self.loadWallpaperSnapshot()
-                }])
-            ]
-        }
+    private func wallpaperPage() -> SettingsPageController {
+        let controller = page(CWL("CarPlay 壁纸")) { [unowned self] in self.wallpaperSections() }
+        controller.onAppear = { [weak self] in self?.loadWallpaperSnapshot() }
+        return controller
+    }
 
+    private func wallpaperSections() -> [SettingsSection] {
         var sections: [SettingsSection] = []
-        if snapshot.devices.count > 1 {
-            let rows = snapshot.devices.map { device in
-                var row = SettingsRow.action(device.name, icon: ("car.fill", .systemTeal)) { [unowned self] in
+
+        if let snapshot = wallpaperSnapshot, !snapshot.devices.isEmpty {
+            let rows: [SettingsRow] = snapshot.devices.map { device in
+                var row = SettingsRow.action(device.name) { [weak self] in
+                    guard let self else { return }
                     self.wallpaperSelectedKey = device.key
                     UserDefaults.standard.set(device.key, forKey: Self.wallpaperPairingKey)
                     self.wallpaperSnapshot = nil
-                    self.loadWallpaperSnapshot()
+                    self.loadWallpaperSnapshot(forceRefresh: true)
                 }
-                row.checked = { snapshot.selectedKey == device.key }
+                row.checked = { [weak self] in self?.wallpaperSnapshot?.selectedKey == device.key }
                 return row
             }
-            sections.append(SettingsSection(CWL("CarPlay 设备"), footer: CWL("选择要更换壁纸的 CarPlay 设备。"), rows))
-        } else if let device = snapshot.devices.first {
-            sections.append(SettingsSection(CWL("CarPlay 设备"), [
-                .info(CWL("当前设备"), device.name)
-            ]))
+            sections.append(SettingsSection(CWL("CarPlay 设备"), rows))
         }
 
-        sections.append(SettingsSection(CWL("当前壁纸"), footer: CWL("当前壁纸文件名读取自系统 CarPlay 缓存；换壁纸会覆盖这个文件对应的深色或浅色版本。"), [
-            .info(CWL("壁纸文件名"), snapshot.wallpaperStem ?? CWL("未识别")),
-            .action(CWL("重新读取"), icon: ("arrow.clockwise", .systemBlue)) { [unowned self] in
-                self.wallpaperSnapshot = nil
-                self.loadWallpaperSnapshot()
+        if wallpaperLoading, wallpaperSnapshot == nil {
+            sections.append(SettingsSection(CWL("正在读取壁纸…"), [.note(infoLabel(CWL("正在查找壁纸缓存并解码预览，请稍候…")))]))
+        } else if let snapshot = wallpaperSnapshot {
+            if let error = snapshot.error {
+                sections.append(SettingsSection(CWL("当前壁纸"), [
+                    .note(infoLabel(error)),
+                    SettingsRow.action(CWL("重新读取")) { [weak self] in
+                        self?.wallpaperSnapshot = nil
+                        self?.loadWallpaperSnapshot(forceRefresh: true)
+                    }
+                ]))
+            } else {
+                let previewView = WallpaperPreviewStackView(
+                    darkImage: snapshot.darkImage,
+                    lightImage: snapshot.lightImage,
+                    darkTitle: CWL("深色壁纸预览（点图更换）"),
+                    lightTitle: CWL("浅色壁纸预览（点图更换）"),
+                    onDarkTap: { [weak self] in self?.beginWallpaperPick(.dark) },
+                    onLightTap: { [weak self] in self?.beginWallpaperPick(.light) }
+                )
+                let stem = snapshot.wallpaperStem ?? CWL("未知")
+                let dirPath = snapshot.cacheDirectory?.path ?? CWL("未知")
+                let metaLabel = infoLabel("Wallpaper name: \(stem)\nFile Path: \(dirPath)")
+                metaLabel.font = .preferredFont(forTextStyle: .footnote)
+                metaLabel.textColor = .secondaryLabel
+                let editTitle = importingWallpaper ? CWL("正在写入壁纸…") : CWL("自定义壁纸…")
+                let editRow = SettingsRow.action(editTitle, icon: ("photo.on.rectangle", .systemPink),
+                                                detail: { [weak self] in
+                                                    guard let self, self.importingWallpaper else { return nil }
+                                                    return CWL("写入后会自动重启壁纸进程刷新")
+                                                }) { [weak self] in
+                    self?.chooseWallpaperLocation()
+                }
+
+                sections.append(SettingsSection(CWL("当前壁纸"), [
+                    .view(previewView),
+                    .view(metaLabel),
+                    editRow
+                ]))
             }
-        ]))
-
-        var rows: [SettingsRow] = []
-        if importingWallpaper {
-            let hint = UILabel()
-            hint.text = CWL("正在处理照片与壁纸缓存…")
-            rows.append(.note(hint))
-        } else {
-            rows.append(.action(CWL("设置深色壁纸"), icon: ("moon.fill", .systemIndigo)) { [unowned self] in
-                self.beginWallpaperPick(.dark)
-            })
-            rows.append(.action(CWL("设置浅色壁纸"), icon: ("sun.max.fill", .systemOrange)) { [unowned self] in
-                self.beginWallpaperPick(.light)
-            })
-            rows.append(.action(CWL("同时设置深色和浅色"), icon: ("circle.lefthalf.filled", .systemBlue)) { [unowned self] in
-                self.beginWallpaperPick(.both)
-            })
         }
-        // 对齐 AirWall：CarPlay 运行中可直接换，写完只重启 CarPlayWallpaper 壁纸进程，不断开 CarPlay 会话。
-        let footer = CWL("CarPlay 运行中也可以直接更换。选图后会立即写入系统壁纸缓存，约 0.5 秒后自动重启壁纸进程使画面刷新，不会中断当前 CarPlay 连接；仅 TrollStore 特权签名安装的 Panda 可以生效。")
-        sections.append(SettingsSection(CWL("更换壁纸"), footer: footer, rows))
+
+        if wallpaperSnapshot == nil || wallpaperSnapshot?.error != nil {
+            sections.append(SettingsSection([SettingsRow.action(CWL("重新读取")) { [weak self] in
+                self?.loadWallpaperSnapshot(forceRefresh: true)
+            }]))
+        }
+
+        let footer = CWL("点预览图或「自定义壁纸…」选择深色 / 浅色 / 同时更换，也可直接点自定义按钮再选模式。写入约 0.5 秒后重启壁纸进程刷新画面，不会断开当前 CarPlay 连接；仅 TrollStore 特权签名安装的 Panda 可以生效。")
+        sections.append(SettingsSection(footer: footer, []))
         return sections
     }
 
-    private func loadWallpaperSnapshot() {
+    private func infoLabel(_ text: String) -> UILabel {
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        return label
+    }
+
+    private func loadWallpaperSnapshot(forceRefresh: Bool = false) {
         guard !wallpaperLoading else { return }
         wallpaperLoading = true
-        if wallpaperSelectedKey == nil {
-            wallpaperSelectedKey = UserDefaults.standard.string(forKey: Self.wallpaperPairingKey)
-        }
+        // 只有用户主动点击过设备行才读持久化 key；默认选 allKeys 第一项（对齐 AirWall sele_state=0），不再自动把默认 key 写入 UserDefaults。
         let selected = wallpaperSelectedKey
-        reloadVisibleSettings()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let snapshot = CarPlayWallpaperService.snapshot(selectedKey: selected)
+            let snapshot = CarPlayWallpaperService.snapshot(selectedKey: selected, forceDirectoryRefresh: forceRefresh)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.wallpaperLoading = false
                 self.wallpaperSnapshot = snapshot
-                if let key = snapshot.selectedKey {
-                    self.wallpaperSelectedKey = key
-                    UserDefaults.standard.set(key, forKey: Self.wallpaperPairingKey)
-                }
+                self.wallpaperSelectedKey = snapshot.selectedKey
                 self.reloadVisibleSettings()
             }
         }
     }
 
-    private func beginWallpaperPick(_ mode: CarPlayWallpaperService.Mode) {
+    private func chooseWallpaperLocation() {
         guard !importingWallpaper else { return }
-        guard let snapshot = wallpaperSnapshot, snapshot.canEdit else {
-            alert(CWL("暂时不能更换壁纸"), wallpaperSnapshot?.error ?? CWL("请先重新读取当前 CarPlay 壁纸信息。"))
+        if let snapshot = wallpaperSnapshot, snapshot.error != nil {
+            alert(CWL("暂时不能换壁纸"), snapshot.error ?? CWL("壁纸缓存未就绪，请点重新读取。"))
             return
         }
-        pendingWallpaperMode = mode
-        var configuration = PHPickerConfiguration()
-        configuration.filter = .images
-        configuration.selectionLimit = 1
-        let picker = PHPickerViewController(configuration: configuration)
+        let sheet = UIAlertController(title: CWL("更换 CarPlay 壁纸"), message: CWL("选择要写入深色、浅色还是同时更换"), preferredStyle: .actionSheet)
+        let modes: [(String, CarPlayWallpaperService.Mode)] = [
+            (CWL("设置深色壁纸"), .dark),
+            (CWL("设置浅色壁纸"), .light),
+            (CWL("同时设置深色和浅色"), .both)
+        ]
+        for (title, mode) in modes {
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.beginWallpaperPick(mode)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+        (settingsNavigation ?? self).present(sheet, animated: true)
+    }
+
+    private func beginWallpaperPick(_ mode: CarPlayWallpaperService.Mode) {
+        guard !importingWallpaper else { return }
+        if wallpaperSnapshot?.error != nil || wallpaperSnapshot?.cacheDirectory == nil || wallpaperSnapshot?.wallpaperStem == nil {
+            alert(CWL("暂时不能换壁纸"), wallpaperSnapshot?.error ?? CWL("壁纸缓存未就绪，请点重新读取。"))
+            return
+        }
+        let config = PHPickerConfiguration(photoLibrary: .shared())
+        var configMutable = config
+        configMutable.selectionLimit = 1
+        configMutable.filter = .images
+        let picker = PHPickerViewController(configuration: configMutable)
         picker.delegate = self
+        pendingWallpaperMode = mode
         (settingsNavigation ?? self).present(picker, animated: true)
     }
 
     private func importWallpaper(from provider: NSItemProvider, typeIdentifier: String, mode: CarPlayWallpaperService.Mode) {
-        guard let snapshot = wallpaperSnapshot, snapshot.canEdit else {
-            alert(CWL("暂时不能更换壁纸"), wallpaperSnapshot?.error ?? CWL("请先重新读取当前 CarPlay 壁纸信息。"))
-            return
-        }
+        guard !importingWallpaper else { return }
+        guard let snapshot = wallpaperSnapshot else { return }
         importingWallpaper = true
         reloadVisibleSettings()
-        provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { [weak self] url, _ in
-            guard let self else { return }
-            // 先把文件读进内存：loadFileRepresentation 的临时文件在回调返回后会被系统清掉。
-            let data = url.flatMap { try? Data(contentsOf: $0, options: .uncached) }
-            let image = data.flatMap { UIImage(data: $0) }
-            DispatchQueue.main.async {
-                guard let image else {
+
+        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { [weak self] data, _ in
+            guard let self, let data, let image = UIImage(data: data) else {
+                DispatchQueue.main.async {
+                    guard let self else { return }
                     self.importingWallpaper = false
                     self.reloadVisibleSettings()
                     self.alert(CWL("无法读取图片"), CWL("请选择另一张照片再试。"))
-                    return
                 }
-                switch CarPlayWallpaperService.apply(image: image, mode: mode, snapshot: snapshot) {
-                case .success:
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        CarPlayWallpaperService.restartWallpaperService()
-                    }
-                    self.importingWallpaper = false
-                    self.reloadVisibleSettings()
-                    self.alert(CWL("壁纸已更换"), CWL("已写入{1}，约 0.5 秒后自动刷新 CarPlay 壁纸，当前连接不会断开。", [mode.title]))
+                return
+            }
+
+            // 写入与进程重启放在后台线程，避免主线程卡死；对齐 AirWall：0.5 秒后重启壁纸进程再刷新预览。
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = CarPlayWallpaperService.apply(image: image, mode: mode, snapshot: snapshot)
+                switch result {
                 case .failure(let error):
-                    self.importingWallpaper = false
-                    self.reloadVisibleSettings()
-                    self.alert(CWL("更换壁纸失败"), error.localizedDescription)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.importingWallpaper = false
+                        self.reloadVisibleSettings()
+                        self.alert(CWL("更换壁纸失败"), self.describeWallpaperError(error))
+                    }
+                case .success:
+                    Thread.sleep(forTimeInterval: 0.5)
+                    CarPlayWallpaperService.restartWallpaperService()
+                    // 给 CarPlayWallpaper 一点时间完成壁纸重新解码落盘，再读最新 .cpbitmap 预览
+                    Thread.sleep(forTimeInterval: 1.0)
+                    let refreshed = CarPlayWallpaperService.snapshot(selectedKey: snapshot.selectedKey, forceDirectoryRefresh: false)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.importingWallpaper = false
+                        self.wallpaperSnapshot = refreshed
+                        self.reloadVisibleSettings()
+                        self.alert(CWL("壁纸已更换"), CWL("壁纸画面与预览已刷新（CarPlay 连接未中断）。"))
+                    }
                 }
             }
         }
@@ -2986,4 +3050,71 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
             }
         }
     }
+}
+
+/// 壁纸页深色 / 浅色真实壁纸预览组件：圆角无白边，两张图上下排布，点图可直接更换对应模式。
+private final class WallpaperPreviewStackView: UIView {
+    private let darkView = UIImageView()
+    private let lightView = UIImageView()
+    private let onDarkTap: () -> Void
+    private let onLightTap: () -> Void
+
+    init(darkImage: UIImage?, lightImage: UIImage?, darkTitle: String, lightTitle: String,
+         onDarkTap: @escaping () -> Void, onLightTap: @escaping () -> Void) {
+        self.onDarkTap = onDarkTap
+        self.onLightTap = onLightTap
+        super.init(frame: .zero)
+        backgroundColor = .clear
+
+        let column = UIStackView()
+        column.axis = .vertical
+        column.spacing = 12
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor),
+            column.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
+        ])
+
+        column.addArrangedSubview(makeItem(title: darkTitle, image: darkImage, symbolName: "moon.fill", target: darkView, action: #selector(darkTapped)))
+        column.addArrangedSubview(makeItem(title: lightTitle, image: lightImage, symbolName: "sun.max.fill", target: lightView, action: #selector(lightTapped)))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private func makeItem(title: String, image: UIImage?, symbolName: String, target: UIImageView, action: Selector) -> UIView {
+        let wrap = UIView()
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        label.text = title
+
+        target.image = image ?? UIImage(systemName: symbolName)
+        target.contentMode = image == nil ? .center : .scaleAspectFill
+        target.tintColor = .secondaryLabel
+        target.backgroundColor = .secondarySystemBackground
+        target.layer.cornerRadius = 8
+        target.layer.masksToBounds = true
+        target.isUserInteractionEnabled = true
+        target.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
+        target.heightAnchor.constraint(equalTo: target.widthAnchor, multiplier: 496.0 / 1024.0).isActive = true
+
+        let stack = UIStackView(arrangedSubviews: [label, target])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: wrap.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: wrap.bottomAnchor)
+        ])
+        return wrap
+    }
+
+    @objc private func darkTapped() { onDarkTap() }
+    @objc private func lightTapped() { onLightTap() }
 }

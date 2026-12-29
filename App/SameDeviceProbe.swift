@@ -56,6 +56,10 @@ final class SameDeviceProbe {
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
     }
+    func stopAndLog() {
+        stop()
+        onLog?(CWL("本机 iAP2 配件清理结果：{1}", [transport.lastStopReport ?? ""]))
+    }
     func didConnectControl() {
         guard active else { return }
         controlConnected = true

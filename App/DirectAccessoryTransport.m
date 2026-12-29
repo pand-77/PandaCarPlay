@@ -90,14 +90,28 @@ static BOOL HasMethod(id object, NSString *name, NSUInteger arguments) {
 }
 - (void)stop {
     self.generation = nil;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
     @try {
-        if (self.endpoint && HasMethod(self.client, @"destroyEndpointWithUUID:", 1))
-            ((void (*)(id, SEL, id))objc_msgSend)(self.client, NSSelectorFromString(@"destroyEndpointWithUUID:"), self.endpoint);
-    } @catch (NSException *exception) { /* Continue cleaning up the connection. */ }
+        if (self.endpoint && self.client) {
+            if (HasMethod(self.client, @"destroyEndpointWithUUID:", 1)) {
+                BOOL ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(self.client, NSSelectorFromString(@"destroyEndpointWithUUID:"), self.endpoint);
+                [parts addObject:[NSString stringWithFormat:@"endpointRemoved=%@", ok ? @"YES" : @"NO"]];
+            } else { [parts addObject:@"endpointMethod=missing"]; }
+        }
+    } @catch (NSException *exception) {
+        [parts addObject:[NSString stringWithFormat:@"endpointException=%@", exception.name]];
+    }
     @try {
-        if (self.connection && HasMethod(self.client, @"destroyConnectionWithUUID:", 1))
-            ((void (*)(id, SEL, id))objc_msgSend)(self.client, NSSelectorFromString(@"destroyConnectionWithUUID:"), self.connection);
-    } @catch (NSException *exception) { /* State is cleared even when the OS refuses cleanup. */ }
+        if (self.connection && self.client) {
+            if (HasMethod(self.client, @"destroyConnectionWithUUID:", 1)) {
+                BOOL ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(self.client, NSSelectorFromString(@"destroyConnectionWithUUID:"), self.connection);
+                [parts addObject:[NSString stringWithFormat:@"connectionRemoved=%@", ok ? @"YES" : @"NO"]];
+            } else { [parts addObject:@"connectionMethod=missing"]; }
+        }
+    } @catch (NSException *exception) {
+        [parts addObject:[NSString stringWithFormat:@"connectionException=%@", exception.name]];
+    }
+    self.lastStopReport = parts.count > 0 ? [parts componentsJoinedByString:@", "] : @"无存活端点";
     self.endpoint = nil; self.connection = nil; self.client = nil;
 }
 - (void)dealloc { [self stop]; }

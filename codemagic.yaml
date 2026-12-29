@@ -5,7 +5,7 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       vars:
-        PANDA_VERSION_OFFSET: "3"
+        PANDA_VERSION_OFFSET: "4"
     scripts:
       - name: Select Xcode 16 if available
         script: |
@@ -87,7 +87,7 @@ workflows:
           grep -q "keychain-access-groups" /tmp/ent_ext.xml
           DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$APP/Info.plist")
           echo "Display name: $DISPLAY_NAME"
-          test "$DISPLAY_NAME" = "panda"
+          test "$DISPLAY_NAME" = "Panda"
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           SHORT_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist" | tr -d '[:space:]')
@@ -95,13 +95,13 @@ workflows:
           echo "App short version: $SHORT_VERSION, Extension short version: $EXT_SHORT_VERSION"
           test -n "$SHORT_VERSION"
           test "$SHORT_VERSION" = "$EXT_SHORT_VERSION"
-          IPA="panda-${SHORT_VERSION}-ios16-unsigned.ipa"
+          IPA="Panda-${SHORT_VERSION}.ipa"
           cd out && zip -qry -9 "../$IPA" Payload
           cd ..
           ls -lh "$IPA"
 
     artifacts:
-      - panda-*-ios16-unsigned.ipa
+      - Panda-*.ipa
       - build.log
       - version-info.txt
 
