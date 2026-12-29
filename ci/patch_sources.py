@@ -1,81 +1,154 @@
 #!/usr/bin/env python3
-"""Deterministic source patches applied right before xcodebuild in CI.
-Every replacement is asserted so an unpatched build can never be produced silently.
-"""
+"""CI 构建前处理：固化 iOS 16 兼容断言、1.5 原版图标/名称、尺寸与无关代码清理核查。"""
+import hashlib
+import json
+import os
 import plistlib
+import time
+import urllib.request
 
-BUNDLE_APP = "com.hanlinzhou.PandaTest"
-BUNDLE_EXT = "com.hanlinzhou.PandaTest.PandaActivity"
-
-
-def replace_exact(path: str, old: str, new: str, count: int) -> None:
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    actual = text.count(old)
-    if actual != count:
-        raise SystemExit(f"Patch assertion failed for {path}: expected {count} matches, got {actual} for {old!r}")
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text.replace(old, new))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-# 1) iOS 16 auth-setup fix: Pair-Verify encrypted channel + mediaSecret is enough on iOS 16,
-#    where resumed sessions often skip POST /auth-setup.
-nr_old = (
-    "            guard state.cipher != nil, state.authenticated, let secret = state.verify?.mediaSecret else {\n"
-    '                throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))\n'
-    "            }"
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def write(rel, text):
+    with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+# 1) 与熊猫连接无关的源文件已删除；CI 再兜底确保它们不会回到编译列表
+REMOVED = (
+    "App/AdminCenter.swift", "App/PandaEasyConn.swift", "App/AppReleaseService.swift",
+    "App/AppReleaseViews.swift", "App/GlassUI.swift", "App/PandaTheme.swift",
+    "App/BrowserReceiverPage.swift", "App/VideoOutputServer.swift", "App/LocalTLSIdentity.swift",
+    "App/HTTPSConfiguration.swift", "App/FragmentedMP4.swift", "App/BluetoothProbe.swift",
+    "App/BLEBootstrap.swift", "App/CarPlayControlBrowser.swift", "App/AudioRoutePanel.swift",
+    "App/AudioTone.swift", "App/CarScreenStore.swift", "App/Localization/Receiver.en.html",
+    "App/TailingDisplayProfile.swift",
 )
-nr_new = (
-    "            guard state.cipher != nil, let secret = state.verify?.mediaSecret else {\n"
-    '                throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))\n'
-    "            }\n"
-    "            if !state.authenticated {\n"
-    '                log(CWL("SETUP 到达时尚未收到 auth-setup（iOS 16 行为），按已配对会话继续"))\n'
-    "            }"
-)
-replace_exact("App/NativeReceiver.swift", nr_old, nr_new, 1)
+for rel in REMOVED:
+    p = os.path.join(ROOT, rel)
+    if os.path.exists(p):
+        os.remove(p)
 
-# 2) Panda MINI panel geometry: 1024x496 (both multiples of 16; matches iOS 16 CarPlay plan height 496).
-replace_exact(
-    "App/CfmotoOutput.swift",
-    'static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")',
-    'static let sixInch = CfmotoProfile(width: 1024, height: 496, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")',
-    1,
-)
-cfo_old = (
-    "                    let size = link.mediaSize\n"
-    "                    encodeWidth = Self.even(size.width)\n"
-    "                    encodeHeight = Self.padded16(size.height)\n"
-    "                    displayHeight = encodeHeight\n"
-)
-cfo_new = (
-    "                    let size = link.mediaSize\n"
-    "                    encodeWidth = profile.pxcWidth\n"
-    "                    encodeHeight = profile.pxcHeight\n"
-    "                    displayHeight = profile.pxcHeight\n"
-)
-replace_exact("App/CfmotoOutput.swift", cfo_old, cfo_new, 1)
+pbx = read("TDSCarKit.xcodeproj/project.pbxproj")
+for name in ("AdminCenter", "PandaEasyConn", "AppRelease", "GlassUI", "PandaTheme",
+             "BrowserReceiverPage", "VideoOutputServer", "LocalTLSIdentity", "HTTPSConfiguration",
+             "FragmentedMP4", "BluetoothProbe", "BLEBootstrap", "CarPlayControlBrowser",
+             "AudioRoutePanel", "AudioTone", "CarScreenStore", "TailingDisplayProfile"):
+    assert name not in pbx, f"无关文件仍在工程编译列表: {name}"
+assert "Receiver.en.html" not in pbx, "浏览器接收页缓存仍在工程资源列表"
+assert "com.guodutongxun.panda" not in pbx, "旧 Bundle ID 未清理"
+assert pbx.count("com.hanlinzhou.PandaTest") >= 2, "Bundle ID 未正确替换"
 
-# 3) Independent bundle IDs so this build coexists with other Panda apps on the phone.
-pbx_path = "TDSCarKit.xcodeproj/project.pbxproj"
-with open(pbx_path, encoding="utf-8") as f:
-    pbx = f.read()
-if "com.guodutongxun.panda.PandaActivity" not in pbx or '"com.guodutongxun.panda"' not in pbx:
-    raise SystemExit("Bundle ID patterns missing in project.pbxproj")
-pbx = pbx.replace("com.guodutongxun.panda", BUNDLE_APP)
-if pbx.count(f'PRODUCT_BUNDLE_IDENTIFIER = "{BUNDLE_APP}"') != 2:
-    raise SystemExit("Expected 2 app PRODUCT_BUNDLE_IDENTIFIER entries after patch")
-if pbx.count(f'PRODUCT_BUNDLE_IDENTIFIER = "{BUNDLE_EXT}"') != 2:
-    raise SystemExit("Expected 2 extension PRODUCT_BUNDLE_IDENTIFIER entries after patch")
-with open(pbx_path, "w", encoding="utf-8", newline="\n") as f:
-    f.write(pbx)
-
-# 4) Home-screen display name so it is easy to tell apart from original apps.
-with open("App/Info.plist", "rb") as f:
+# 2) 名称与 1.5 对齐：Panda
+info_path = os.path.join(ROOT, "App/Info.plist")
+with open(info_path, "rb") as f:
     info = plistlib.load(f)
-info["CFBundleDisplayName"] = "熊猫互联iOS16"
-with open("App/Info.plist", "wb") as f:
+info["CFBundleDisplayName"] = "panda"
+info["CFBundleName"] = "panda"
+# 版本从 1.0 开始，每构建一次 +0.1（1.0, 1.1 ... 1.9, 2.0 ...）。
+# Codemagic 每次构建导出按 workflow 递增的 BUILD_NUMBER；若 workflow 历史计数不为 1，可用 PANDA_VERSION_OFFSET 校准。
+import re as _re
+if os.environ.get("PANDA_BUILD_SEQUENCE"):
+    seq = max(1, int(os.environ["PANDA_BUILD_SEQUENCE"]))
+else:
+    raw_bn = os.environ.get("BUILD_NUMBER") or "1"
+    bn = int(raw_bn) if str(raw_bn).strip().isdigit() else 1
+    off_raw = os.environ.get("PANDA_VERSION_OFFSET") or "0"
+    off = int(off_raw) if str(off_raw).strip().lstrip("-").isdigit() else 0
+    seq = max(1, bn - off)
+short_ver = f"{1 + (seq - 1) // 10}.{(seq - 1) % 10}"
+assert _re.fullmatch(r"\d+\.\d+", short_ver), f"非法版本号: {short_ver}"
+info["CFBundleShortVersionString"] = short_ver
+info["CFBundleVersion"] = str(seq)
+print(f"Version set: short={short_ver}, build={seq}")
+with open(info_path, "wb") as f:
     plistlib.dump(info, f)
 
-print("All source patches applied and verified (1024x496).")
-# retry batch 1 attempt 2 (after run #4 cancelled by GitHub)
+# 3) 图标直接用咱们 1.5（a44293b）原版 AppIcon.png，带 SHA256 校验与 Contents.json
+ICON_URL = "https://raw.githubusercontent.com/pand-77/CarWithin-1.0.10-ios16/a44293b/src/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+ICON_SHA256 = "0a637b141f8e4b6a143dbe1e16d98d5066c6890496085266c04f7a2f3da90b81"
+icon_dir = os.path.join(ROOT, "App/Assets.xcassets/AppIcon.appiconset")
+icon_path = os.path.join(icon_dir, "AppIcon.png")
+
+need_download = True
+if os.path.exists(icon_path):
+    with open(icon_path, "rb") as f:
+        if hashlib.sha256(f.read()).hexdigest() == ICON_SHA256:
+            need_download = False
+
+if need_download:
+    last_err = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(ICON_URL, headers={"User-Agent": "Codemagic"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+            if hashlib.sha256(data).hexdigest() == ICON_SHA256:
+                with open(icon_path, "wb") as f:
+                    f.write(data)
+                break
+            last_err = RuntimeError("SHA256 mismatch: " + hashlib.sha256(data).hexdigest())
+        except Exception as exc:
+            last_err = exc
+        time.sleep(2)
+    else:
+        raise last_err if last_err else RuntimeError("icon download failed")
+
+with open(icon_path, "rb") as f:
+    assert hashlib.sha256(f.read()).hexdigest() == ICON_SHA256, "AppIcon.png 哈希不符"
+assert not os.path.exists(os.path.join(icon_dir, "AppIcon-dark.png")), "AppIcon-dark.png 未删除"
+print("AppIcon.png verified (1.5 original, sha256 matched).")
+
+# 4) 关键改动静态断言（防止补丁被覆盖或漏合）
+nr = read("App/NativeReceiver.swift")
+assert "iOS 16 行为" in nr, "iOS16 auth-setup 兼容补丁缺失"
+assert "TouchPoint(id: slot, x: x, y: y)" in nr, "触控槽位未透传"
+assert "pandaEasy" not in nr, "NativeReceiver 仍残留 PandaEasyConn"
+
+pxc = read("App/PxcConnection.swift")
+assert "let type = Int(body.uint16LE(base))" in pxc and "x <= 2048, y <= 1024" in pxc, "PXC 触控补丁缺失"
+assert "manualAddressOverride" in pxc, "手填 IP 补丁缺失"
+assert "auxiliary(33, token: request.token, payload: Data())\n        default:" not in pxc, "case 32 仍在写 33 应答"
+assert "let alignedWidth = size.width, alignedHeight = size.height" in pxc, "PXC 未按车机上报尺寸协商"
+assert "MediaSize(width: width & ~0xF, height: height & ~0xF, fps: fps)" in pxc, "PXC ReqConfig 兜底分支未按 16 对齐到 1024×496"
+assert "MediaSize(width: 1024, height: 496, fps: 30)" in read("App/EcpLink.swift"), "EcpLink 默认画布不是 1024×496"
+
+vc = read("App/ReceiverViewController.swift")
+assert "pandaCarPlayHeight: Int { 496 }" in vc, "画布高度未固定 496"
+assert "bitrate: 6_000_000" in read("App/CfmotoOutput.swift"), "熊猫码率未设为 6 Mbit/s"
+assert "encodeBitrate = profile.bitrate" in read("App/CfmotoOutput.swift"), "码率自适应仍会压低 6 Mbit/s"
+assert "PandaEasyConn" not in vc, "VC 仍引用 PandaEasyConn"
+assert "检测更新" not in vc and "联系作者" not in vc and "鸣谢与许可" not in vc and "版本信息" not in vc, "关于页残留未删"
+assert "setNavigationBarHidden(true, animated: false)" not in vc.split("private func showFullscreen")[0], "首页仍隐藏导航栏"
+assert "已放开 GEELY 热点限制" in vc, "GEELY 限制未放开"
+assert "onCfmotoMediaSize" in vc and "negotiatedCarSize" in vc, "车机协商尺寸未联动 UI 标注"
+assert "车辆名称与按钮" in vc and "从照片选择图标" in vc, "1.5 车辆名称与按钮入口缺失"
+assert ".field(CWL(\"车机 IP（留空自动）\"), pandaAddressField)" in vc, "车机 IP 输入框未放进设置页"
+assert 'nameField.text ?? "panda"' in vc and '"Panda"' in vc.split("legacyDefaults")[1].split("]")[0], "默认车辆名称未改为 panda"
+assert "CarPlay 壁纸" in vc and "设置深色壁纸" in vc and "同时设置深色和浅色" in vc, "CarPlay 换壁纸入口缺失"
+assert "guard !importingWallpaper else { return }" in vc and "CarPlay 运行中，停止后才能更换壁纸" not in vc, "壁纸页不得限制 CarPlay 运行中更换"
+wallpaper = read("App/CarPlayWallpaperService.swift")
+assert "writeToCPBitmapFile:flags:" in wallpaper and "CarPlayWallpaper" in wallpaper, "CarPlay 壁纸写入服务不完整"
+assert "CarPlayWallpaperService.swift" in pbx, "壁纸服务未加入工程编译列表"
+ent = read("ci/entitlements.plist")
+for key in ("platform-application", "com.apple.private.security.no-container",
+            "com.apple.security.exception.files.absolute-path.read-write"):
+    assert key in ent, f"CI entitlements 缺少 CarPlay 换壁纸所需权限: {key}"
+
+# 5) pbxproj 编译/资源阶段不得引用已删除的 PBXBuildFile（防止清理源码后 Xcode 编译报 missing reference）
+import re
+bf_defs = set(re.findall(r"([A-F0-9]{24}) = \{ isa = PBXBuildFile;", pbx))
+for line in pbx.splitlines():
+    if "isa = PBX" in line and "BuildPhase" in line and "files = (" in line:
+        fl = line.split("files = (")[1].split(");")[0]
+        ids = re.findall(r"\b[A-F0-9]{24}\b", fl)
+        missing = [i for i in ids if i not in bf_defs]
+        assert not missing, f"BuildPhase 存在悬空 PBXBuildFile 引用: {missing}"
+
+print("All static assertions passed: CarPlay 1024x496, car-negotiated size adaptive, touch aligned to 1.5, GEELY open, keychain & CarPlay wallpaper entitlements in CI.")

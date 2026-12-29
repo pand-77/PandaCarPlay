@@ -139,7 +139,7 @@ final class TailingH264Decoder {
         guard formatStatus == noErr, let description else { throw TailingH264DecoderError.format(formatStatus) }
         formatDescription = description
 
-        // 输出用 NV12（1.5 字节/像素）而不是 BGRA（4 字节/像素）：同样的 1024×500，
+        // 输出用 NV12（1.5 字节/像素）而不是 BGRA（4 字节/像素）：同样的 1024×496，
         // 每帧从 2MB 降到 0.77MB，硬件解码器也原生吐这个格式，不用再转一次。
         let attributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,

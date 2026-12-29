@@ -95,9 +95,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
         navigation.navigationBar.standardAppearance = appearance
         navigation.navigationBar.scrollEdgeAppearance = appearance
-        // 全局强调色跟着主题走：樱花粉 → 玫红，竹叶青 → 青绿
-        // （开关、段选、返回箭头、对勾都吃这个颜色）
-        let accent = ThemeStore.current.accent
+        // 对齐 1.5：设置页统一浅灰分组 + 品牌蓝强调色
+        let accent = ReceiverViewController.pandaBrandBlue
         window.tintColor = accent
         navigation.navigationBar.tintColor = accent
         window.rootViewController = navigation

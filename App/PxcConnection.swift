@@ -50,6 +50,8 @@ final class PxcConnection: @unchecked Sendable {
     private let localIP: String
     /// 探测阶段按顺序试的候选地址：本机网段的网关优先，再兜几个常见亿连网段。
     private var targets: [String]
+    private let manualAddressOverride: String?
+    private var touchPacketCount = 0
     /// 探测成功后锁定的仪表地址，回连过滤也用它。
     private var targetIP: String
     /// 10920 单独断开时通知上层补一个关键帧，回连后第一帧就能直接看清。
@@ -125,6 +127,8 @@ final class PxcConnection: @unchecked Sendable {
         self.localIP = localIP
         let list = targets.filter { !$0.isEmpty }
         self.targets = list.isEmpty ? ["192.168.0.1"] : list
+        let savedManual = (UserDefaults.standard.string(forKey: "pandaAddress") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.manualAddressOverride = savedManual.isEmpty ? nil : savedManual
         self.targetIP = self.targets[0]
         self.phone = phone
         self.dashboard = dashboard
@@ -242,7 +246,7 @@ final class PxcConnection: @unchecked Sendable {
                 if attempt % 4 == 1 {
                     log("\(dashboard) 还没找到车机（第 \(attempt) 轮），等热点/仪表就绪后自动接着找，不需要手动重开")
                 }
-                let refreshed = Self.dashboardAddresses(localAddresses: ReceiverConfiguration.localIPv4Addresses())
+                let refreshed = Self.dashboardAddresses(localAddresses: ReceiverConfiguration.localIPv4Addresses(), manual: manualAddressOverride)
                 if !refreshed.isEmpty { targets = refreshed }
                 Thread.sleep(forTimeInterval: 3)
             }
@@ -292,7 +296,7 @@ final class PxcConnection: @unchecked Sendable {
                     lastError = error
                     log("\(dashboard) 探测 \(candidate):\(Port.probe) 第 \(round) 轮不通：\(error.localizedDescription)")
                     if let tailing = error as? TailingError, case .system(_, let code) = tailing, code == EPERM {
-                        log("系统拒绝访问局域网（EPERM）。请到 iPhone「设置 → 隐私与安全性 → 本地网络」把 guodutongxun 打开后重试。")
+                        log("系统拒绝访问局域网（EPERM）。请到 iPhone「设置 → 隐私与安全性 → 本地网络」把 Panda 打开后重试。")
                     }
                 }
             }
@@ -659,30 +663,6 @@ final class PxcConnection: @unchecked Sendable {
         log("\(dashboard) → SN 校验通过")
     }
 
-    /// 198 原始链路在开流后立刻发的五条反向通知（identifier 1..5）：
-    /// 0x204C0 状态、0x20020 竖屏虚拟显示、0x20030 横屏虚拟显示、0x20050 空、0x205A0 遮罩。
-    /// 车机靠这几条知道"手机开了一个 1024×500 的虚拟显示给它"，缺了它 4 秒就把会话拆掉。
-    private func sendReverseStart(_ socket: TailingSocket) {
-        let portrait: [String: Any] = ["displayRotation": 0, "width": 500, "height": 1024,
-                                      "enableAccessibility": false, "enableAOAHid": false, "mode": 2]
-        let landscape: [String: Any] = ["displayRotation": 0, "width": 1024, "height": 500,
-                                        "enableAccessibility": false, "enableAOAHid": false, "mode": 1]
-        do {
-            try socket.write(TailingProtocol.control(0x000204C0, identifier: 1,
-                                                     payload: TailingProtocol.json(["state": 0, "msg": ""])))
-            try socket.write(TailingProtocol.control(0x00020020, identifier: 2,
-                                                     payload: TailingProtocol.json(portrait)))
-            try socket.write(TailingProtocol.control(0x00020030, identifier: 3,
-                                                     payload: TailingProtocol.json(landscape)))
-            try socket.write(TailingProtocol.control(0x00020050, identifier: 4, payload: Data()))
-            try socket.write(TailingProtocol.control(0x000205A0, identifier: 5,
-                                                     payload: TailingProtocol.json(["isMaskVisible": false])))
-            log("\(dashboard) → 反向开局 0x204C0/0x20020/0x20030/0x20050/0x205A0 已发（198 五条）")
-        } catch {
-            log("\(dashboard) 反向开局发送失败：\(error.localizedDescription)")
-        }
-    }
-
     /// 官方（亿连 ECP 参考实现）的信令通道保活：收到 HELLO 后周期发空帧，
     /// 期间每 14 秒补一条 0x70000000。这条链断了车机会在 ~4 秒后整链 RST。
     /// Siri / 导航接管音频时源头停帧，正是车机最容易拆链的时候：这段时间把空帧
@@ -725,11 +705,6 @@ final class PxcConnection: @unchecked Sendable {
 
     private func reply(_ socket: TailingSocket, _ command: UInt32, payload: Data) throws {
         try socket.write(TailingProtocol.control(command &+ 1, payload: payload))
-    }
-
-    /// 官方（亿连 ECP 参考实现）对「未知控制请求」的应答：cmd 固定 0x7F02、负载空。
-    private func replyUnsupported(_ socket: TailingSocket) throws {
-        try socket.write(TailingProtocol.control(0x00007F02, payload: Data()))
     }
 
     // MARK: - 通道看门狗（倒车/车机切走后车机不回连时主动踢一次）
@@ -973,7 +948,7 @@ final class PxcConnection: @unchecked Sendable {
             let hex = body.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
             log("\(dashboard) 仪表下发采集配置 \(body.count) 字节 hex=\(hex)")
             var size: MediaSize
-            var width = 1024, height = 500, fps = 30, encoder = 2, ext = 0
+            var width = 1024, height = 496, fps = 30, encoder = 2, ext = 0
             if let parsed = try? Self.validatedMediaSize(body) {
                 size = parsed
                 width = Int(body.uint16LE(0)); height = Int(body.uint16LE(2))
@@ -981,19 +956,22 @@ final class PxcConnection: @unchecked Sendable {
                 ext = body.count >= 30 ? Int(body[body.startIndex + 29]) : 0
             } else {
                 // 车机实际用的是官方 ReqConfig 结构（宽高/帧率/displayId/方向位/码率/HUID…），
-                // 各品牌字节不完全一致：能取到合理值就用它，取不到才退回 1024×500@30。
+                // 各品牌字节不完全一致：能取到合理值就用它，取不到才退回 1024×496@30。
                 // 这套结构不写死某一台车机，换成别的安卓亿连车机也能按它自己的要求投。
                 let rawWidth = Int(body.uint16LE(0))
                 let rawHeight = body.count >= 4 ? Int(body.uint16LE(2)) : 0
                 let rawFPS = body.count >= 8 ? Int(body.uint32LE(4)) : 0
                 let bitrate = body.count >= 24 ? Int(body.uint32LE(20)) : 0
                 width = (240...1920).contains(rawWidth) ? rawWidth : 1024
-                height = (240...1080).contains(rawHeight) ? rawHeight : 500
+                height = (240...1080).contains(rawHeight) ? rawHeight : 496
                 fps = (15...60).contains(rawFPS) ? rawFPS : 30
                 encoder = body.count >= 32 ? 2 : 2
-                size = MediaSize(width: width & ~1, height: height & ~1, fps: fps)
-                log("\(dashboard) 采集配置按官方 ReqConfig 解析：原始 \(rawWidth)×\(rawHeight)@\(rawFPS) 码率字段=\(bitrate) → 采用 \(width)×\(height)@\(fps)")
+                // 熊猫 MINI 面板实际是 1024×496，车机 ReqConfig 里会给 500（16 对齐前的取整余量）；
+                // 和 validatedMediaSize 一样按 16 对齐，500/498 都归到 496，不能把 500 原样带进画布/UI。
+                size = MediaSize(width: width & ~0xF, height: height & ~0xF, fps: fps)
+                log("\(dashboard) 采集配置按官方 ReqConfig 解析：原始 \(rawWidth)×\(rawHeight)@\(rawFPS) 码率字段=\(bitrate) → 按 16 对齐后采用 \(size.width)×\(size.height)@\(fps)")
             }
+            // 完全按车机 ReqConfig 上报的宽高协商：回执 17、编码尺寸、触控分母、UI 标注都跟它走。
             let alignedWidth = size.width, alignedHeight = size.height
             condition.lock()
             let changed = configured && negotiated != size
@@ -1083,26 +1061,40 @@ final class PxcConnection: @unchecked Sendable {
             condition.broadcast()
             condition.unlock()
         case 32:
-            // 车机屏触摸事件（254 实测结构）：
-            //   u16 action(2=按下 / 3=移动 / 1=抬起) + u16 x + u32 y + u64 时间戳 + u16
-            // 坐标是车机屏像素，按协商尺寸归一化后交给 CarPlay HID。
+            // 触控对齐 mini 1.5（parseTouch 实车口径）：
+            // 结构为 type(u16) x(u16) y(u16) slot(u16)，兼容从偏移 0 或偏移 8 开始；
+            // type=2 按下、3 移动、1/4 抬起（移动绝不能算抬起）；处理完不回 33，不阻塞触控读循环。
             let body = request.payload
-            if body.count >= 8 {
-                let action = Int(body.uint16LE(0))
-                let rawX = Double(body.uint16LE(2))
-                let rawY = Double(body.uint32LE(4))
-                condition.lock()
-                let w = Double(negotiated.width), h = Double(negotiated.height)
-                let hook = onTouch
-                condition.unlock()
-                let nx = w > 0 ? min(max(rawX / w, 0), 1) : 0
-                let ny = h > 0 ? min(max(rawY / h, 0), 1) : 0
-                hook?(0, nx, ny, action != 1)
-            } else {
-                let hex = body.map { String(format: "%02x", $0) }.joined(separator: " ")
-                log("\(dashboard) 媒体通道 32 长度异常（\(body.count) 字节）hex=\(hex)")
+            var parsed: (x: Int, y: Int, slot: Int, down: Bool)?
+            for base in [0, 8] where body.count >= base + 8 {
+                let type = Int(body.uint16LE(base))
+                let x = Int(body.uint16LE(base + 2))
+                let y = Int(body.uint16LE(base + 4))
+                let slot = Int(body.uint16LE(base + 6))
+                guard (0...4).contains(type), x <= 2048, y <= 1024 else { continue }
+                parsed = (x, y, slot, type != 1 && type != 4)
+                break
             }
-            try socket.write(TailingProtocol.auxiliary(33, token: request.token, payload: Data()))
+            if let touch = parsed {
+                condition.lock()
+                let touchW = Double(negotiated.width), touchH = Double(negotiated.height)
+                condition.unlock()
+                let nx = touchW > 0 ? min(max(Double(touch.x) / touchW, 0), 1) : 0
+                let ny = touchH > 0 ? min(max(Double(touch.y) / touchH, 0), 1) : 0
+                condition.lock()
+                touchPacketCount += 1
+                let touchSeq = touchPacketCount
+                condition.unlock()
+                if touchSeq <= 12 || touchSeq % 20 == 0 || !touch.down {
+                    let stateText = touch.down ? "按下/移动" : "抬起"
+                    let coordText = String(format: "%.3f", nx) + ", " + String(format: "%.3f", ny)
+                    log("\(dashboard) 触控 槽\(touch.slot) \(stateText) (\(touch.x),\(touch.y)) -> (\(coordText))")
+                }
+                onTouch?(touch.slot, nx, ny, touch.down)
+            } else {
+                let hexPreview = body.prefix(16).map { String(format: "%02x", $0) }.joined()
+                log("\(dashboard) 触控包解析失败：" + "\(body.count)" + " 字节 hex=" + hexPreview)
+            }
         default:
             log(String(format: "\(dashboard) 媒体通道 TCP%d 未命名命令 %d（%d 字节）→ 回 cmd+1 空",
                        Int(port), Int(request.command), request.payload.count))

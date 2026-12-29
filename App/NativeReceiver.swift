@@ -61,18 +61,12 @@ final class NativeReceiver {
     private var nightMode: Bool?
     private var generation = UUID()
     private var airPlayIdentity: AirPlayCredentials?
-    private let videoOutput = VideoOutputServer()
     /// 亿连（EasyConn）链路：find → 10922/10921/10920 + 转码送帧
-    private let pandaEasy = PandaEasyConn()
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
-    var onCfmotoState: ((String) -> Void)?
     /// 倒车后车机把链路拆了，需要上层真正关掉再重开一次 CarPlay。
     var onCfmotoStallRestart: ((String) -> Void)?
+    var onCfmotoMediaSize: ((Int, Int) -> Void)?
     var onPandaState: ((String) -> Void)?
-    /// Main thread: the primary browser's screen changed.
-    var onBrowserDisplay: ((BrowserDisplay?, UUID?) -> Void)?
-    /// Main thread: a browser keeps hitching.
-    var onBrowserStruggling: ((String, String) -> Void)?
     /// Main thread: the CarPlay car button was tapped (requestUI).
     var onCarUIRequested: (() -> Void)?
     // NetService must be published/stopped on a thread with a run loop (main).
@@ -81,12 +75,9 @@ final class NativeReceiver {
     var onListening: ((UInt16) -> Void)?
     var onControlConnected: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
-    var onAirPlayReady: ((UUID) -> Void)?
-    var onVideoOutputState: ((String) -> Void)?
     var onFailure: (() -> Void)?
 
-    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil) {
+    func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
@@ -100,19 +91,7 @@ final class NativeReceiver {
             stage("进入队列")
             self.stopOnQueue()
             stage("拆旧链路完成")
-            self.videoOutput.onLog = { [weak self] in self?.log($0) }
-            self.videoOutput.onAirPlayReady = { [weak self] id in
-                DispatchQueue.main.async { [weak self] in self?.onAirPlayReady?(id) }
-            }
-            self.videoOutput.onState = { [weak self] in self?.onVideoOutputState?($0) }
-            self.videoOutput.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: $0) }
             self.displaySize = (configuration.width, configuration.height)
-            self.videoOutput.onTouches = { [weak self] source, points in self?.touches(source: source, points) }
-            self.videoOutput.onControl = { [weak self] in self?.press($0) }
-            self.videoOutput.onDisplay = { [weak self] display, viewerID in
-                DispatchQueue.main.async { self?.onBrowserDisplay?(display, viewerID) }
-            }
-            self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
             if let profile = configuration.cfmotoProfile {
                 // 客户车热点不一定是 192.168.0.x：先按本机网段推网关，再兜常见网段，逐个快探。
                 let manual = configuration.cfmotoAddress.flatMap { $0.isEmpty ? nil : $0 }
@@ -127,45 +106,18 @@ final class NativeReceiver {
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
                 output.start(localAddress: configuration.address, targetAddresses: candidates, phone: phone, profile: profile,
-                             onState: { [weak self] in self?.onCfmotoState?($0) },
+                             onState: { [weak self] in self?.onPandaState?($0) },
                              onLog: { [weak self] in self?.log($0) },
-                             onCarTouch: { [weak self] _, x, y, down in
-                                 let point = TouchPoint(id: 0, x: x, y: y)
+                             onCarTouch: { [weak self] slot, x, y, down in
+                                 let point = TouchPoint(id: slot, x: x, y: y)
                                  self?.touches(source: "cfmoto", down ? [point] : [])
                              },
                              onStallRestart: { [weak self] in self?.onCfmotoStallRestart?($0) },
+                             onMediaSize: { [weak self] width, height in
+                                 DispatchQueue.main.async { self?.onCfmotoMediaSize?(width, height) }
+                             },
                              requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "熊猫解码恢复") })
                 stage("熊猫链路启动完成")
-            }
-            if configuration.pandaEnabled {
-                // 纯离线授权：起流前已校验离线码，送帧路径不再依赖任何服务端凭证。
-                self.pandaEasy.frameGate = { true }
-                self.pandaEasy.onLog = { [weak self] in self?.log($0) }
-                self.pandaEasy.onState = { [weak self] text in
-                    DispatchQueue.main.async { self?.onPandaState?(text) }
-                }
-                self.pandaEasy.onKeyframeRequest = { [weak self] in self?.requestKeyFrame(reason: CWL("熊猫转码需要关键帧")) }
-                self.pandaEasy.onCarTouch = { [weak self] x, y, down in
-                    // 车机触摸坐标以 1024×500 的协商尺寸为准，这里换成 0…1 归一化交给 CarPlay HID。
-                    guard let self, let size = self.displaySize, size.width > 0, size.height > 0 else { return }
-                    let point = TouchPoint(id: 0,
-                        x: min(max(x / Double(size.width), 0), 1),
-                        y: min(max(y / Double(size.height), 0), 1))
-                    self.touches(source: "panda", down ? [point] : [])
-                }
-                let gateway = PxcConnection.gateway(for: configuration.address ?? "") ?? "192.168.0.1"
-                self.pandaEasy.start(host: configuration.pandaAddress ?? gateway,
-                                     localIP: configuration.address,
-                                     width: configuration.width, height: configuration.height,
-                                     fps: configuration.maxFPS)
-            }
-            if let port = configuration.videoOutputPort {
-                self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
-                                       width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
-                                       performance: configuration.browserPerformance, showTouches: configuration.showTouches,
-                                       preferredViewer: preferredViewer, browserAudio: configuration.browserAudio,
-                                       airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
-                stage("视频输出启动完成")
             }
             do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
             catch { self.fail(CWL("AirPlay 身份创建失败：{1}", [String(describing: error.localizedDescription)])); return }
@@ -360,8 +312,6 @@ final class NativeReceiver {
     private func stopOnQueue() {
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
-        videoOutput.stop()
-        pandaEasy.stop()
         cfmoto62.stop()
         #if DEBUG
         diagnosticStarted = ProcessInfo.processInfo.systemUptime
@@ -432,18 +382,16 @@ final class NativeReceiver {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
         case ("OPTIONS", _): return RTSPResponse()
         case ("SETUP", _):
-            guard state.cipher != nil, state.authenticated, let secret = state.verify?.mediaSecret else {
+            guard state.cipher != nil, let secret = state.verify?.mediaSecret else {
                 throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
+            }
+            if !state.authenticated {
+                log(CWL("SETUP 到达时尚未收到 auth-setup（iOS 16 行为），按已配对会话继续"))
             }
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
                                                 audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265)
                 media.onLog = { [weak self] in self?.log($0) }
-                if configuration.browserAudio {
-                    media.onBrowserAudio = { [weak self] stream, buffer, stamp in
-                        self?.videoOutput.appendAudio(buffer, stream: stream, stamp: stamp)
-                    }
-                }
                 if let nightMode { media.setNightMode(nightMode) }
                 media.onVideo = { [weak self] data, codec in
                     guard let self else { return }
@@ -462,11 +410,9 @@ final class NativeReceiver {
                             self.requestKeyFrameOnQueue(reason: CWL("周期性关键帧（限制花屏时长）"))
                         }
                     }
-                    self.videoOutput.append(data, codec: codec)
                     if configuration.cfmotoProfile != nil {
                         self.cfmoto62.append(data, codec: codec, keyframe: keyframe)
                     }
-                    if configuration.pandaEnabled { self.pandaEasy.append(data, codec: codec, keyframe: keyframe) }
                     guard self.localVideoEnabled else { return }
                     if self.localSkipping {
                         guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }

@@ -17,82 +17,28 @@ struct ReceiverConfiguration {
     var videoCodec: VideoCodec = .h264
     var wifiChannel: UInt8 = 36
     var audioEnabled = true
-    var browserAudio = false
-    var airPlayStreamID: UUID?
     var rightHandDrive = false
-    var videoOutputPort: UInt16?
-    /// HTTPS (WebCodecs) port; nil disables it. Defaults to the HTTP port + 1.
-    var secureVideoOutputPort: UInt16?
     let deviceID: String
-    /// Experimental CarLife output to a head unit; needs H.264 at or below 1920×1080.
-    var carLifeEnabled = false
-    /// Head unit IPv4 for CarLife discovery; nil sweeps the local network.
-    /// 熊猫车机（panda-driver）：直连车机热点网络里的控制端口。
-    var pandaEnabled = false
-    var pandaAddress: String?
-    var pandaPorts: [UInt16] = []
     /// 熊猫仪表（MotoPlay / PXC）：手机监听 10920/10921/10922，向仪表 10930 探测。
     /// 留空表示自动取本机所在网段的网关（仪表热点一般是 .1）。
     var cfmotoAddress: String?
     var cfmotoProfile: CfmotoProfile?
     var tailingPhoneInfo: TailingPhoneInfo?
 
-    /// "7000 8000" → [7000, 8000]; empty stays empty so the output falls back to its candidates.
-    static func pandaPortList(_ text: String?) -> [UInt16] {
-        let values = (text ?? "").split(whereSeparator: { !$0.isNumber }).compactMap { UInt16($0) }
-        return Array(values.prefix(3))
-    }
     /// Physical width declared to the iPhone; larger values fit more (smaller) icons per page.
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
-    var browserPerformance: BrowserPerformance = .auto
-    var showTouches = false
     /// Square PNG (≤ 192 px) for the car button on the CarPlay home screen; nil hides it.
     var oemIconPNG: Data?
-    var oemIconLabel = "guodutongxun"
+    var oemIconLabel = "Panda"
 
     /// Choices for "CarPlay 图标大小", as declared screen widths (OpenXPlay offers the same four).
-    /// 熊猫车机是 1024×500 的面板：毫米写小 → 手机算出的 dpi 高 → 车机上图标/文字整体变大。
+    /// 熊猫车机是 1024×496 的面板：毫米写小 → 手机算出的 dpi 高 → 车机上图标/文字整体变大。
     static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("较大"), 150), (CWL("默认"), 200), (CWL("较小"), 250)]
 
     /// CarPlay day/night appearance. Raw values are persisted.
     enum Appearance: Int, CaseIterable {
         case system = 0, light = 1, dark = 2
         var title: String { [CWL("跟随系统"), CWL("白天"), CWL("夜间")][rawValue] }
-    }
-
-    struct Resolution { let label: String; let width: Int; let height: Int }
-    /// Offered display sizes, landscape. Index order matches the settings control.
-    static let resolutions = [
-        Resolution(label: "480P", width: 800, height: 480),
-        Resolution(label: "720P", width: 1280, height: 720),
-        Resolution(label: "1080P", width: 1920, height: 1080),
-        Resolution(label: "2K", width: 2560, height: 1440),
-        Resolution(label: "4K", width: 3840, height: 2160)
-    ]
-    static let defaultResolutionIndex = 1
-
-    struct AspectRatio {
-        let width: Int
-        let height: Int
-        var title: String { "\(width):\(height)" }
-    }
-    static let aspectRatios = [
-        AspectRatio(width: 16, height: 9), .init(width: 16, height: 10),
-        .init(width: 4, height: 3), .init(width: 3, height: 2), .init(width: 1, height: 1),
-        .init(width: 21, height: 9), .init(width: 32, height: 9),
-        .init(width: 3, height: 1), .init(width: 4, height: 1),
-        .init(width: 3, height: 4), .init(width: 9, height: 16), .init(width: 9, height: 19),
-        .init(width: 9, height: 20), .init(width: 1, height: 3), .init(width: 1, height: 4)
-    ]
-
-    /// Treat the resolution tier as a pixel budget. Align both edges for video encoding.
-    static func fixedDisplaySize(area: Int, ratio: AspectRatio, maxWidth: Int, maxHeight: Int) -> (Int, Int) {
-        let aspect = min(max(Double(ratio.width) / Double(ratio.height), 320 / Double(maxHeight)),
-                         Double(maxWidth) / 320)
-        let height = max(320, 320 / aspect, min(Double(maxHeight), Double(maxWidth) / aspect,
-                                               (Double(area) / aspect).squareRoot()))
-        return (min(maxWidth, max(320, Int(height * aspect / 2) * 2)),
-                min(maxHeight, max(320, Int(height / 2) * 2)))
     }
 
     static func wifiIPv4Address() -> String? {
@@ -193,22 +139,6 @@ struct ReceiverConfiguration {
         let value = derivedDeviceID()
         storeDeviceID(value)
         return value
-    }
-
-    /// 掉签换证书后用个人证书重签，安装工具往往会先卸载再装：该厂商下唯一的 App 被删掉，
-    /// IDFV 会重置，派生出来的 ID 就变了。这种情况只能把原 ID 手工写回去。
-    /// 输入形如 1A:2B:3C:4D:5E:6F（12 位十六进制、冒号分隔），成功返回 true。
-    @discardableResult
-    static func restoreDeviceID(_ raw: String) -> Bool {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "：", with: ":")
-            .replacingOccurrences(of: " ", with: "")
-        let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 6,
-              parts.allSatisfy({ $0.count == 2 && $0.allSatisfy { $0.isHexDigit } }) else { return false }
-        let value = parts.map { $0.uppercased() }.joined(separator: ":")
-        storeDeviceID(value)
-        return true
     }
 
     private static func derivedDeviceID() -> String {

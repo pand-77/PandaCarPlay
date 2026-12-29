@@ -48,10 +48,10 @@ enum CarPlayInfo {
         let modes: [String: Any] = ["resources": resources, "appStates": [
             ["appStateID": 2, "state": false], ["appStateID": 1, "speechMode": -1], ["appStateID": 3, "state": false]]]
         let hidDevices = [
-            hidDevice(HID.touch, name: CWL("guodutongxun 触控屏"), descriptor: touchDescriptor(width: config.width, height: config.height)),
-            hidDevice(HID.knob, name: CWL("guodutongxun 旋钮"), descriptor: knobDescriptor),
-            hidDevice(HID.media, name: CWL("guodutongxun 多媒体键"), descriptor: mediaDescriptor),
-            hidDevice(HID.telephony, name: CWL("guodutongxun 电话键"), descriptor: telephonyDescriptor)
+            hidDevice(HID.touch, name: CWL("Panda 触控屏"), descriptor: touchDescriptor(width: config.width, height: config.height)),
+            hidDevice(HID.knob, name: CWL("Panda 旋钮"), descriptor: knobDescriptor),
+            hidDevice(HID.media, name: CWL("Panda 多媒体键"), descriptor: mediaDescriptor),
+            hidDevice(HID.telephony, name: CWL("Panda 电话键"), descriptor: telephonyDescriptor)
         ]
         var info: [String: Any] = ["sourceVersion": "509.11", "features": NSNumber(value: features(audio: config.audioEnabled)), "statusFlags": 4,
             "model": "CarWithin1,1", "manufacturer": "CarWithin", "deviceID": config.deviceID,

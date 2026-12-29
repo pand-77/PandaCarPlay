@@ -6,6 +6,7 @@ import UIKit
 /// PiP is intentionally view-only; UIKit cannot receive arbitrary touches inside the system PiP window.
 final class CarPlayPictureInPicture: NSObject {
     private let surface: H264Surface
+    let blackCanvas = PiPBlackCanvas()
     private var controller: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
     private var startDeadline: DispatchWorkItem?
@@ -27,7 +28,7 @@ final class CarPlayPictureInPicture: NSObject {
         super.init()
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         let source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: surface.pictureInPictureLayer,
+            sampleBufferDisplayLayer: blackCanvas.contentLayer,
             playbackDelegate: self)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = self
@@ -38,7 +39,7 @@ final class CarPlayPictureInPicture: NSObject {
         }
         if #available(iOS 17.4, *) {
             NotificationCenter.default.addObserver(self, selector: #selector(sourceReadinessChanged),
-                name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: surface.pictureInPictureLayer)
+                name: .AVSampleBufferDisplayLayerReadyForDisplayDidChange, object: blackCanvas.contentLayer)
         }
     }
 
@@ -47,7 +48,7 @@ final class CarPlayPictureInPicture: NSObject {
     }
 
     func setAutomatic(_ enabled: Bool) {
-        if enabled { acceptsStarts = true }
+        if enabled { acceptsStarts = true; blackCanvas.start() }
         guard let controller, controller.canStartPictureInPictureAutomaticallyFromInline != enabled else { return }
         if enabled { prepareAudioSession() }
         controller.canStartPictureInPictureAutomaticallyFromInline = enabled
@@ -57,7 +58,7 @@ final class CarPlayPictureInPicture: NSObject {
     /// deciding whether a session without silent audio can survive in the background.
     func awaitAutomaticStart() {
         guard let controller, controller.canStartPictureInPictureAutomaticallyFromInline,
-              !isStarting, !isActive, !awaitingSystemStart, surface.isReadyForPictureInPicture else { return }
+              !isStarting, !isActive, !awaitingSystemStart, blackCanvas.isReady else { return }
         waitingForReadiness = false
         awaitingSystemStart = true
         setStartDeadline(after: 4, message: CWL("iOS 未自动开启画中画，请检查系统的自动画中画设置"))
@@ -101,6 +102,7 @@ final class CarPlayPictureInPicture: NSObject {
         }
         guard !isActive, !isStarting, !waitingForReadiness else { return true }
         acceptsStarts = true
+        blackCanvas.start()
         prepareAudioSession()
         waitingForReadiness = true
         setStartDeadline(after: 6, message: CWL("画中画未就绪：系统尚未允许启动或首帧未渲染"))
@@ -118,13 +120,13 @@ final class CarPlayPictureInPicture: NSObject {
         @unknown default: app = "未知"
         }
         let possible = controller?.isPictureInPicturePossible == true ? 1 : 0
-        return "可启动=\(possible) 源就绪=\(surface.isReadyForPictureInPicture ? 1 : 0) App=\(app)"
+        return "可启动=\(possible) 源就绪=\(blackCanvas.isReady ? 1 : 0) App=\(app)"
     }
 
     func sourceMayBeReady(allowBackground: Bool = false) {
         // 只排除真正的后台：切出去的过渡期是 `.inactive`，那时还能起画中画。
         // 实测进后台后再补请求系统有时也会同意，补推那条路径把 allowBackground 打开。
-        guard waitingForReadiness, let controller, surface.isReadyForPictureInPicture,
+        guard waitingForReadiness, let controller, blackCanvas.isReady,
               controller.isPictureInPicturePossible,
               allowBackground || UIApplication.shared.applicationState != .background else { return }
         // 前台绝不去请求画中画：iOS 在前台一律拒绝（日志里就是连续
@@ -195,6 +197,7 @@ final class CarPlayPictureInPicture: NSObject {
         setAutomatic(false)
         clearStartState()
         if isActive { controller?.stopPictureInPicture() }
+        blackCanvas.stop()
     }
 
     /// CarPlay 会话整段重建之后，小窗会留着重建前的那一帧（下半截黑），
@@ -283,5 +286,116 @@ extension CarPlayPictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegat
                                     skipByInterval skipInterval: CMTime,
                                     completion completionHandler: @escaping () -> Void) {
         completionHandler()
+    }
+}
+
+
+import AVFoundation
+import UIKit
+
+/// 画中画专用的独立小画布：只循环一张纯黑帧，车机画面不进浮窗。
+///
+/// 系统按内容宽高比决定浮窗大小，App 没有任何接口能指定尺寸，所以这里用 16×16 的 1:1 黑帧，
+/// 弹出来的就是一个很小的方块，里面是黑的。真正要显示的车机画面仍在内嵌的 H264Surface 上，
+/// 两者互不影响：前台预览不会被画黑，画中画也不会泄露车机屏幕。
+final class PiPBlackCanvas: UIView {
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    private var display: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+
+    /// 交给 AVPictureInPictureController 的图层。
+    var contentLayer: AVSampleBufferDisplayLayer { display }
+
+    private static let side = 16
+    private var format: CMVideoFormatDescription?
+    private var timer: Timer?
+    private var frameIndex: Int64 = 0
+    private(set) var hasFrame = false
+
+    enum CanvasError: Error {
+        case pixelBuffer(OSStatus)
+        case format(OSStatus)
+        case sample(OSStatus)
+    }
+
+    /// PiP 只在“图层有内容且可见”时允许启动，所以这两个条件必须同时成立。
+    var isReady: Bool {
+        guard hasFrame, window != nil, !isHidden, !bounds.isEmpty else { return false }
+        if #available(iOS 17.4, *) { return display.isReadyForDisplay }
+        return true
+    }
+
+    /// 投屏开始后调用：立刻铺一帧，之后每 0.5 秒补一帧，保持 PiP 的“实时播放”状态。
+    func start() {
+        guard timer == nil else { return }
+        enqueueBlackFrame()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.enqueueBlackFrame() }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func stop() {
+        timer?.invalidate(); timer = nil
+        display.flushAndRemoveImage()
+        hasFrame = false
+    }
+
+    private func enqueueBlackFrame() {
+        if display.status == .failed || display.requiresFlushToResumeDecoding {
+            display.flush()
+        }
+        do {
+            display.enqueue(try makeBlackSample())
+            hasFrame = true
+        } catch {
+            // 画中画用不上时静默失败：真正显示车机画面的是 H264Surface，这里只是保活着色。
+        }
+    }
+
+    private func makeBlackSample() throws -> CMSampleBuffer {
+        let side = Self.side
+        var pixelBuffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [String: Any]()] as CFDictionary
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, side, side,
+                                         kCVPixelFormatType_32BGRA, attributes, &pixelBuffer)
+        guard status == kCVReturnSuccess, let pixelBuffer else { throw CanvasError.pixelBuffer(status) }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            memset(base, 0, CVPixelBufferGetBytesPerRow(pixelBuffer) * side)
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+        if format == nil {
+            var description: CMVideoFormatDescription?
+            let result = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                                                                      imageBuffer: pixelBuffer,
+                                                                      extensions: nil,
+                                                                      formatDescriptionOut: &description)
+            guard result == noErr, let description else { throw CanvasError.format(result) }
+            format = description
+        }
+        guard let format else { throw CanvasError.format(-1) }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: CMTime(value: frameIndex, timescale: 30),
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        let result = CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                                                              imageBuffer: pixelBuffer,
+                                                              formatDescription: format,
+                                                              sampleTiming: &timing,
+                                                              sampleBufferOut: &sampleBuffer)
+        guard result == noErr, let sampleBuffer else { throw CanvasError.sample(result) }
+        // 立即显示，不等 PTS 调度：静态黑帧没有时间轴意义。
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dictionary,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        frameIndex &+= 1
+        return sampleBuffer
     }
 }

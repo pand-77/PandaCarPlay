@@ -3,6 +3,9 @@ workflows:
     name: panda-ios16
     max_build_duration: 60
     instance_type: mac_mini_m2
+    environment:
+      vars:
+        PANDA_VERSION_OFFSET: "0"
     scripts:
       - name: Select Xcode 16 if available
         script: |
@@ -24,7 +27,7 @@ workflows:
           xcodebuild -version
           xcode-select -p
 
-      - name: Apply iOS 16, 1024x496 and Bundle ID patches (asserted)
+      - name: Apply iOS 16, 1024x496, Panda icon and cleanup patches (asserted)
         script: python3 ci/patch_sources.py
 
       - name: Extract MFi identity from official public release
@@ -45,10 +48,15 @@ workflows:
       - name: Build unsigned Release payload (arm64)
         script: |
           set -o pipefail
+          V=$(python3 -c 'import os; s=os.environ.get("PANDA_BUILD_SEQUENCE"); b=int(s) if s else max(1,int(os.environ.get("BUILD_NUMBER") or 1)-int(os.environ.get("PANDA_VERSION_OFFSET") or 0)); b=max(1,b); print(f"{1+(b-1)//10}.{(b-1)%10} {b}")')
+          SHORT_VERSION=$(echo "$V" | awk '{print $1}')
+          BUILD_SEQ=$(echo "$V" | awk '{print $2}')
+          echo "Building version $SHORT_VERSION ($BUILD_SEQ)"
           xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
             -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="$SHORT_VERSION" CURRENT_PROJECT_VERSION="$BUILD_SEQ" \
             -derivedDataPath build 2>&1 | tee build.log
 
       - name: Stage identity, embed entitlements and package IPA
@@ -67,14 +75,31 @@ workflows:
           strip -x "$APP/TDSCarKit"
           strip -x "$APP/PlugIns/PandaActivity.appex/PandaActivity"
           codesign --force --sign - --entitlements ci/entitlements.plist "$APP/TDSCarKit"
-          codesign --force --sign - --entitlements ci/entitlements.plist "$APP/PlugIns/PandaActivity.appex/PandaActivity"
+          codesign --force --sign - --entitlements ci/entitlements-ext.plist "$APP/PlugIns/PandaActivity.appex/PandaActivity"
+          # 钥匙串权限硬校验：打包前回读二进制内嵌 entitlements，缺 keychain-access-groups 直接失败，绝不带病出包
+          codesign -d --entitlements :- "$APP/TDSCarKit" > /tmp/ent_app.xml 2>&1 || true
+          codesign -d --entitlements :- "$APP/PlugIns/PandaActivity.appex/PandaActivity" > /tmp/ent_ext.xml 2>&1 || true
+          grep -q "keychain-access-groups" /tmp/ent_app.xml
+          grep -q "TROLLTROLLTROLL.com.hanlinzhou.PandaTest" /tmp/ent_app.xml
+          grep -q "platform-application" /tmp/ent_app.xml
+          grep -q "com.apple.security.exception.files.absolute-path.read-write" /tmp/ent_app.xml
+          grep -q "com.apple.private.security.no-container" /tmp/ent_app.xml
+          grep -q "keychain-access-groups" /tmp/ent_ext.xml
+          DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$APP/Info.plist")
+          echo "Display name: $DISPLAY_NAME"
+          test "$DISPLAY_NAME" = "panda"
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
-          IPA="PandaCarPlay-1.3.3-ios16-unsigned.ipa"
+          SHORT_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist" | tr -d '[:space:]')
+          EXT_SHORT_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/PlugIns/PandaActivity.appex/Info.plist" | tr -d '[:space:]')
+          echo "App short version: $SHORT_VERSION, Extension short version: $EXT_SHORT_VERSION"
+          test -n "$SHORT_VERSION"
+          test "$SHORT_VERSION" = "$EXT_SHORT_VERSION"
+          IPA="panda-${SHORT_VERSION}-ios16-unsigned.ipa"
           cd out && zip -qry -9 "../$IPA" Payload
           cd ..
           ls -lh "$IPA"
 
     artifacts:
-      - PandaCarPlay-1.3.3-ios16-unsigned.ipa
+      - panda-*-ios16-unsigned.ipa
       - build.log

@@ -118,8 +118,6 @@ struct SettingsRow {
     var opensExternalLink = false
     var checked: (() -> Bool)?
     var onDelete: (() -> Void)?
-    /// Runs when the row is long-pressed; used by hidden entry points.
-    var onLongPress: (() -> Void)?
     var subtitle: (() -> String?)?
 
     static func page(_ title: String, icon: (String, UIColor)? = nil, detail: (() -> String?)? = nil, _ make: @escaping () -> UIViewController) -> Self {
@@ -248,68 +246,10 @@ final class QRDisplayController: UIViewController {
     @objc private func dismissSelf() { dismiss(animated: true) }
 }
 
-/// 设置页的柔和卡片：奶白微粉、大圆角连续曲线、极淡玫红投影，
-/// 压在樱花背景上不再是一块生硬的白方框。
-final class SoftCardView: UIView {
-    enum Position { case single, top, middle, bottom }
-    var position: Position = .single { didSet { setNeedsLayout() } }
-    private let shape = CAShapeLayer()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        shape.shadowColor = ThemeStore.current.buttonShadow.cgColor
-        shape.shadowOpacity = 0.10
-        shape.shadowRadius = 14
-        shape.shadowOffset = CGSize(width: 0, height: 3)
-        layer.addSublayer(shape)
-    }
-    required init?(coder: NSCoder) { fatalError(CWL("不支持从 Storyboard 创建设置卡片")) }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // 玻璃质感：半透明白 + 细白边。背景本身就是虚化过的樱花图，
-        // 透出来一点底色就有了磨砂玻璃的层次，不用再叠实时高斯模糊。
-        shape.fillColor = UIColor.white.withAlphaComponent(0.74).cgColor
-        shape.strokeColor = UIColor.white.withAlphaComponent(0.92).cgColor
-        shape.lineWidth = 1
-        let radius: CGFloat = 28
-        let corners: CACornerMask
-        switch position {
-        case .single: corners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        case .top: corners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        case .bottom: corners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        case .middle: corners = []
-        }
-        shape.frame = bounds
-        // 用「整块 + 只圆哪几个角」的方式画，避免一列卡片之间出现台阶
-        let top = corners.contains(.layerMinXMinYCorner)
-        let bottom = corners.contains(.layerMinXMaxYCorner)
-        let topLeft = top ? radius : 0, topRight = top ? radius : 0
-        let bottomLeft = bottom ? radius : 0, bottomRight = bottom ? radius : 0
-        let rect = bounds
-        let p = CGMutablePath()
-        p.move(to: CGPoint(x: rect.minX + topLeft, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX - topRight, y: rect.minY))
-        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + topRight), radius: topRight)
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bottomRight))
-        p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX - bottomRight, y: rect.maxY), radius: bottomRight)
-        p.addLine(to: CGPoint(x: rect.minX + bottomLeft, y: rect.maxY))
-        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX, y: rect.maxY - bottomLeft), radius: bottomLeft)
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + topLeft))
-        p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX + topLeft, y: rect.minY), radius: topLeft)
-        p.closeSubpath()
-        shape.path = p
-        shape.shadowPath = p
-    }
-}
-
 /// One settings page. Sections are rebuilt each time the page appears, so details stay current.
 final class SettingsPageController: UITableViewController {
     private let build: () -> [SettingsSection]
     private var sections: [SettingsSection] = []
-    /// 纯色棱角底：和主页同一套画法
-    private var backdrop: FacetBackdropView?
     private var cells: [IndexPath: UITableViewCell] = [:]
     private var reloadPending = false
     private var layoutPending = false
@@ -325,28 +265,8 @@ final class SettingsPageController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // 樱花粉主题：设置页也走同一套底色，避免只有主页变粉
-        // 设置页沿用主页那张樱花山水背景，列表做半透明
-        let background = FacetBackdropView()
-        background.bandScale = 0.55
-        backdrop = background
-        background.translatesAutoresizingMaskIntoConstraints = false
-        let holder = UIView()
-        holder.addSubview(background)
-        NSLayoutConstraint.activate([
-            background.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
-            background.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
-            background.topAnchor.constraint(equalTo: holder.topAnchor),
-            background.bottomAnchor.constraint(equalTo: holder.bottomAnchor)
-        ])
-        tableView.backgroundView = holder
-        tableView.backgroundColor = .clear
         tableView.keyboardDismissMode = .interactive
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 2.0
-        tableView.addGestureRecognizer(longPress)
         navigationItem.largeTitleDisplayMode = .never
-        applyPinkTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(statusChanged(_:)), name: StatusLabel.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(editingEnded(_:)), name: UITextField.textDidEndEditingNotification, object: nil)
     }
@@ -363,21 +283,6 @@ final class SettingsPageController: UITableViewController {
         super.viewDidDisappear(animated)
         onLeave?()
     }
-    /// 设置页粉色主题：页面底色樱花粉，分隔线与分组标题用玫红，其它结构/选项一律不动。
-    private func applyPinkTheme() {
-        // 配色跟着主页主题走：樱花粉 / 竹叶青
-        let theme = ThemeStore.current
-        let pageBackground = theme.navy
-        view.backgroundColor = theme.facetBase
-        backdrop?.apply(theme)
-        tableView.backgroundColor = .clear
-        tableView.separatorColor = theme.accent.withAlphaComponent(0.12)
-        let headerFooterLabel = UILabel.appearance(whenContainedInInstancesOf: [UITableViewHeaderFooterView.self])
-        if headerFooterLabel.textColor == nil || headerFooterLabel.textColor == .some(.secondaryLabel) {
-            headerFooterLabel.textColor = theme.accent.withAlphaComponent(0.9)
-        }
-    }
-
     func reload() {
         // Reparenting shared fields mid-edit interrupts the cursor and marked text (e.g. Pinyin).
         guard !containsEditingField(tableView) else { reloadPending = true; return }
@@ -401,25 +306,6 @@ final class SettingsPageController: UITableViewController {
             }
         }
     }
-    func refreshDetails() {
-        for indexPath in tableView.indexPathsForVisibleRows ?? [] {
-            let row = sections[indexPath.section].rows[indexPath.row]
-            guard let detail = row.subtitle ?? row.detail,
-                  let cell = tableView.cellForRow(at: indexPath),
-                  var content = cell.contentConfiguration as? UIListContentConfiguration else { continue }
-            content.secondaryText = detail()
-            cell.contentConfiguration = content
-        }
-    }
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        let point = gesture.location(in: tableView)
-        guard let indexPath = tableView.indexPathForRow(at: point),
-              indexPath.section < sections.count,
-              indexPath.row < sections[indexPath.section].rows.count else { return }
-        if let run = sections[indexPath.section].rows[indexPath.row].onLongPress { run() }
-    }
-
     @objc private func statusChanged(_ note: Notification) {
         guard let label = note.object as? UIView, label.isDescendant(of: tableView) else { return }
         guard !containsEditingField(tableView) else { layoutPending = true; return }
@@ -429,36 +315,6 @@ final class SettingsPageController: UITableViewController {
     override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].rows.count }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { sections[section].header }
-    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        sections[section].header == nil ? 8 : 34
-    }
-
-    /// 背景是樱花山水图，分组标题放进小白胶囊里，避免压在花瓣上看不清
-    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard let title = sections[section].header else { return nil }
-        let container = UIView()
-        let chip = UIView()
-        chip.translatesAutoresizingMaskIntoConstraints = false
-        chip.backgroundColor = UIColor.white.withAlphaComponent(0.66)
-        chip.layer.cornerRadius = 12
-        chip.layer.cornerCurve = .continuous
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = title
-        label.font = .systemFont(ofSize: 13, weight: .bold)
-        label.textColor = ThemeStore.current.ink
-        container.addSubview(chip)
-        chip.addSubview(label)
-        NSLayoutConstraint.activate([
-            chip.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
-            chip.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
-            chip.heightAnchor.constraint(equalToConstant: 24),
-            label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 11),
-            label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -11),
-            label.centerYAnchor.constraint(equalTo: chip.centerYAnchor)
-        ])
-        return container
-    }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { sections[section].footer }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -467,14 +323,6 @@ final class SettingsPageController: UITableViewController {
         let row = sections[indexPath.section].rows[indexPath.row]
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
-        // 系统白卡换成奶白微粉的柔和卡片：圆角更大、带极淡投影，和樱花底过渡自然
-        let count = sections[indexPath.section].rows.count
-        let card = SoftCardView()
-        card.position = count == 1 ? .single
-            : (indexPath.row == 0 ? .top : (indexPath.row == count - 1 ? .bottom : .middle))
-        cell.backgroundView = card
-        cell.backgroundColor = .clear
-        cell.contentView.backgroundColor = .clear
         if case .view(let custom) = row.kind {
             custom.removeFromSuperview()
             custom.translatesAutoresizingMaskIntoConstraints = false

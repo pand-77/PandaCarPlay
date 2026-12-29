@@ -62,8 +62,8 @@ final class MediaPressureGuard {
 }
 
 /// 熊猫仪表（HUName 形如 CFMOTO-xxxxxx）的输出规格。
-/// 仪表原生像素：5 寸 800×386，6.2 寸 1024×515；H.264 4:2:0 要求偶数，
-/// 1024×515 按 1024×516 编码，协议里回给仪表的就是实际编码尺寸。
+/// 仪表原生像素：5 寸 800×386，熊猫 8 寸 1024×496；H.264 4:2:0 要求偶数，
+/// 协议里回给仪表的就是实际编码尺寸。
 struct CfmotoProfile: Equatable {
     let width: Int
     let height: Int
@@ -71,14 +71,13 @@ struct CfmotoProfile: Equatable {
     let bitrate: Int
     let label: String
 
-    static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 30, bitrate: 3_500_000, label: "熊猫 5 寸")
-    static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")
+    static let sixInch = CfmotoProfile(width: 1024, height: 496, fps: 30, bitrate: 6_000_000, label: "熊猫 8 寸")
 
     var encodeWidth: Int { width - width % 2 }
     var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
     var title: String { "\(width)×\(height)" }
 
-    /// 仪表在 PXC 媒体配置里报的尺寸按 16 对齐（800×386 → 800×384，1024×515 → 1024×512）。
+    /// 仪表在 PXC 媒体配置里报的尺寸按 16 对齐（800×386 → 800×384，1024×496 → 1024×496）。
     var pxcWidth: Int { width & ~0xF }
     var pxcHeight: Int { height & ~0xF }
 }
@@ -124,6 +123,7 @@ final class CfmotoOutput {
     private var savedState: ((String) -> Void)?
     private var savedLog: ((String) -> Void)?
     private var savedTouch: ((Int, Double, Double, Bool) -> Void)?
+    private var savedMediaSize: ((Int, Int) -> Void)?
     private var savedKeyframe: (() -> Void)?
     private var savedStallRestart: ((String) -> Void)?
 
@@ -137,6 +137,7 @@ final class CfmotoOutput {
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                onCarTouch: ((Int, Double, Double, Bool) -> Void)? = nil,
                onStallRestart: ((String) -> Void)? = nil,
+               onMediaSize: ((Int, Int) -> Void)? = nil,
                requestKeyframe: @escaping () -> Void) {
         stop()
         savedLocal = localAddress
@@ -146,6 +147,7 @@ final class CfmotoOutput {
         savedState = onState
         savedLog = onLog
         savedTouch = onCarTouch
+        savedMediaSize = onMediaSize
         savedKeyframe = requestKeyframe
         savedStallRestart = onStallRestart
         wantsRun = true
@@ -171,6 +173,7 @@ final class CfmotoOutput {
                                }
                            },
                            onStallRestart: savedStallRestart,
+                           onMediaSize: savedMediaSize,
                            requestKeyframe: savedKeyframe ?? {})
         session = next
         next.start()
@@ -241,6 +244,7 @@ final class CfmotoOutput {
         let onState: (String) -> Void
         let onLog: (String) -> Void
         let requestKeyframe: () -> Void
+        let onMediaSize: ((Int, Int) -> Void)?
         let onFailure: () -> Void
         private let stallRestart: ((String) -> Void)?
         private let lock = NSLock()
@@ -257,7 +261,7 @@ final class CfmotoOutput {
         /// 已经和车机谈成媒体通道（说明画面真的拉开过）。
         /// 只有这种「本来好好的、突然断了」才值得整段重启；压根没连上就重启只会空转。
         private var mediaReady = false
-        /// 车机真正显示的高度（协商结果，这台 1.2 车机是 498）。
+        /// 车机真正显示的高度（协商结果，熊猫 MINI 是 1024×496）。
         /// 编码高度会补到 16 的整数倍，多出来的行留在最下面、不在可视区里。
         private var displayHeight = 0
         private var encodeFPS: Int
@@ -310,6 +314,7 @@ final class CfmotoOutput {
              onFailure: @escaping () -> Void,
              onReady: @escaping () -> Void = {},
              onStallRestart: ((String) -> Void)? = nil,
+             onMediaSize: ((Int, Int) -> Void)? = nil,
              requestKeyframe: @escaping () -> Void) {
             self.stallRestart = onStallRestart
             self.queue = queue
@@ -331,6 +336,7 @@ final class CfmotoOutput {
             self.onFailure = onFailure
             self.onReady = onReady
             self.requestKeyframe = requestKeyframe
+            self.onMediaSize = onMediaSize
         }
 
         func start() {
@@ -360,20 +366,18 @@ final class CfmotoOutput {
                     }
                     guard active else { return }
                     onReady()
-                    // 车机把整幅编码画面（512 行）都铺进它的可视区。所以只有一个办法能「整屏铺满
-                    // 又不出补丁带」：编码高度按 16 补齐（500→512），并且把画面整幅拉满 512 行，
-                    // 每一行都是真实像素——不再留 12 行补边，也不再拿最后一行去延展（那就是「修补带」）。
-                    // 代价是纵向被拉伸 2.4%，肉眼基本看不出。
+                    // 车机把整幅编码画面铺进它的可视区。熊猫面板 1024×496 本身就是 16 的整数倍：
+                    // 车机上报 496/498/500 时先按 16 对齐成 1024×496（与 PxcConnection/EcpLink 一致），
+                    // 再按整幅 496 行编码，每行都是真实像素，不留补边带。
                     let size = link.mediaSize
+                    onMediaSize?(size.width, size.height)
                     encodeWidth = Self.even(size.width)
                     encodeHeight = Self.padded16(size.height)
                     displayHeight = encodeHeight
                     encodeFPS = min(max(15, size.fps), 30)
-                    // 清晰度优先：原来按 0.09 bit/pixel 算出来只有 1.5 Mbps（1024×498@30 约 0.098
-                    // bit/像素），静态够用，一滑动整屏都在动就会严重糊一下。现在给到 0.22 bit/pixel，
-                    // 下限 3.5 Mbps，上限仍取 profile 码率（车机自己报过 4 Mbps，吃得下）。
-                    let budget = Int(Double(encodeWidth * encodeHeight) * Double(encodeFPS) * 0.22)
-                    encodeBitrate = min(profile.bitrate, max(3_500_000, budget))
+                    // 画质口径：常态 6 Mbit/s @ 30 FPS；保留音频压力保护的自适应降档
+                    // （Siri/导航播报期间临时降到 800 kbps，结束后恢复 6 Mbps）。
+                    encodeBitrate = profile.bitrate
                     normalBitrate = encodeBitrate
                     mediaReady = true
                     startStallWatchdog()
@@ -533,7 +537,7 @@ final class CfmotoOutput {
             return value - value % 2
         }
 
-        /// 高度按 16 补齐（500→512）：补齐后整幅拉满，每行都是真实像素，不留补边带。
+        /// 高度按 16 补齐：对齐后的熊猫面板 496 原样返回；只要宽高是 16 的整数倍即可整幅拉满。
         static func padded16(_ value: Int) -> Int {
             guard value > 0 else { return value }
             let pad = (16 - value % 16) % 16
@@ -699,13 +703,9 @@ final class CfmotoOutput {
             let buffer = try pooledScaledBuffer(width: width, height: height)
             let source = CIImage(cvPixelBuffer: image)
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            // 车机按像素 1:1 显示，只露出协商尺寸那么多行（这台 1.2 车机是 1024×498）。
-            // 之前把画面整幅拉满 512 行，超出 498 的那 14 行被车机裁掉，
-            // 于是 CarPlay 底部那一截界面就跑到屏幕外面去了（用户说的「下面超出画面」）。
-            //
-            // 现在的做法：画面只在 498 行里排版，然后顶到第 0 行；编码多出来的十几行留在最下面，
-            // 用最后一行像素延展填满——它们在车机可视区之外，看不到，也不会把内容挤出去。
-            // 横向铺满编码宽度（最多 1% 的拉伸，肉眼看不出来），避免右侧出现缝。
+            // 熊猫 MINI 按像素 1:1 显示 1024×496：协商尺寸已按 16 对齐到 496，
+            // 画面就在 496 行里排版并顶到第 0 行，不再出现 498/500/512 多出来的行被裁掉、
+            // 底部 CarPlay 界面跑到屏幕外的问题。
             let shownHeight = displayHeight > 0 ? min(displayHeight, height) : height
             let sx = CGFloat(width) / source.extent.width
             let sy = CGFloat(shownHeight) / source.extent.height
