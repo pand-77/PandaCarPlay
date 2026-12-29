@@ -98,8 +98,8 @@ jobs:
           TAG="v1.3.3-ios16-b${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" "$IPA_NAME" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "PandaCarPlay 1.3.3 iOS16 (no offline code, run $GITHUB_RUN_NUMBER)" \
-            --notes "基于 CuiQiang0328/PandaCarPlay 18a6475：已清除离线码工具、移植 iOS 16 auth-setup 补丁，内置身份文件。Bundle ID: com.hanlinzhou.PandaTest。未签名，供 TrollStore/ldid 自签。"
+            --title "PandaCarPlay 1.3.3 iOS16 1024x496 (no offline code, b${GITHUB_RUN_NUMBER})" \
+            --notes "基于 CuiQiang0328/PandaCarPlay 18a6475：已清除离线码工具、移植 iOS 16 auth-setup 补丁，内置身份文件，编码固定 1024×496。Bundle ID: com.hanlinzhou.PandaTest。未签名，供 TrollStore/ldid 自签。"
 
       - name: Upload build log
         if: always()

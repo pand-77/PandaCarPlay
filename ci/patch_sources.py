@@ -3,8 +3,6 @@
 Every replacement is asserted so an unpatched build can never be produced silently.
 """
 import plistlib
-import subprocess
-import sys
 
 BUNDLE_APP = "com.hanlinzhou.PandaTest"
 BUNDLE_EXT = "com.hanlinzhou.PandaTest.PandaActivity"
@@ -37,7 +35,28 @@ nr_new = (
 )
 replace_exact("App/NativeReceiver.swift", nr_old, nr_new, 1)
 
-# 2) Independent bundle IDs so this build coexists with other Panda apps on the phone.
+# 2) Panda MINI panel geometry: 1024x496 (both multiples of 16; matches iOS 16 CarPlay plan height 496).
+replace_exact(
+    "App/CfmotoOutput.swift",
+    'static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")',
+    'static let sixInch = CfmotoProfile(width: 1024, height: 496, fps: 30, bitrate: 4_500_000, label: "熊猫 8 寸")',
+    1,
+)
+cfo_old = (
+    "                    let size = link.mediaSize\n"
+    "                    encodeWidth = Self.even(size.width)\n"
+    "                    encodeHeight = Self.padded16(size.height)\n"
+    "                    displayHeight = encodeHeight\n"
+)
+cfo_new = (
+    "                    let size = link.mediaSize\n"
+    "                    encodeWidth = profile.pxcWidth\n"
+    "                    encodeHeight = profile.pxcHeight\n"
+    "                    displayHeight = profile.pxcHeight\n"
+)
+replace_exact("App/CfmotoOutput.swift", cfo_old, cfo_new, 1)
+
+# 3) Independent bundle IDs so this build coexists with other Panda apps on the phone.
 pbx_path = "TDSCarKit.xcodeproj/project.pbxproj"
 with open(pbx_path, encoding="utf-8") as f:
     pbx = f.read()
@@ -51,11 +70,11 @@ if pbx.count(f'PRODUCT_BUNDLE_IDENTIFIER = "{BUNDLE_EXT}"') != 2:
 with open(pbx_path, "w", encoding="utf-8", newline="\n") as f:
     f.write(pbx)
 
-# 3) Home-screen display name so it is easy to tell apart from original apps.
+# 4) Home-screen display name so it is easy to tell apart from original apps.
 with open("App/Info.plist", "rb") as f:
     info = plistlib.load(f)
 info["CFBundleDisplayName"] = "熊猫互联iOS16"
 with open("App/Info.plist", "wb") as f:
     plistlib.dump(info, f)
 
-print("All source patches applied and verified.")
+print("All source patches applied and verified (1024x496).")
