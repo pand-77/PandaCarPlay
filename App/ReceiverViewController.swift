@@ -2193,14 +2193,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// CarPlay 的 OEM 车辆图标只接受正方形且边长 ≤ 192 像素的 PNG；
     /// 这里把任意图标（App 图标、用户自选照片）统一裁成 192×192 不透明方图，避免显示成空白块。
     private static func normalizedVehicleIcon(_ data: Data?) -> Data? {
-        guard let data, let image = UIImage(data: data) else { return nil }
+        guard let data, let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else { return nil }
+        return squareOpaqueIconPNG(image: image)
+    }
+
+    /// 与默认 VehicleDefaultIcon.png 完全一致的 8-bit sRGB RGB 无透明通道方形 PNG：
+    /// 避免 UIGraphicsImageRenderer 在广色域/HEIC 下默认扩展范围渲染出黑块或导出 16-bit RGBA 导致 CarPlay 解码黑图。
+    private static func squareOpaqueIconPNG(image: UIImage) -> Data? {
         let side: CGFloat = 192
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-            let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
-            let width = image.size.width * scale, height = image.size.height * scale
-            image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
-        }.pngData()
+        let size = CGSize(width: side, height: side)
+        UIGraphicsBeginImageContextWithOptions(size, true, 1.0)
+        defer { UIGraphicsEndImageContext() }
+        // 透明背景 PNG 垫白底；普通照片因居中铺满整个 192x192 不会露出底色。
+        UIColor.white.setFill()
+        UIRectFill(CGRect(origin: .zero, size: size))
+        let scale = max(side / image.size.width, side / image.size.height)
+        let width = image.size.width * scale, height = image.size.height * scale
+        image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
+        return UIGraphicsGetImageFromCurrentImageContext()?.pngData()
     }
 
     /// CarPlay 车辆按钮的默认图标：直接用 App 图标（熊猫开粉色 mini）。
@@ -2560,6 +2570,7 @@ extension ReceiverViewController {
             var button: [SettingsRow] = [.control(CWL("显示车辆按钮"), icon: ("car.side.fill", .systemTeal), carButtonSwitch)]
             if let data = customVehicleIcon ?? Self.carButtonIcon, let image = UIImage(data: data) {
                 let thumbnail = UIImageView(image: image)
+                thumbnail.contentMode = .scaleAspectFill
                 thumbnail.layer.cornerRadius = 8
                 thumbnail.clipsToBounds = true
                 thumbnail.widthAnchor.constraint(equalToConstant: 36).isActive = true
@@ -2793,23 +2804,12 @@ extension ReceiverViewController {
     }
 
     private static func vehicleIconPNG(at url: URL) -> Data? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 512,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { return nil }
-        let size = CGSize(width: 120, height: 120)
-        let image = UIImage(cgImage: thumbnail)
-        let scale = max(size.width / image.size.width, size.height / image.size.height)
-        let width = image.size.width * scale
-        let height = image.size.height * scale
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
-            image.draw(in: CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height))
-        }
+        // loadFileRepresentation 的临时文件只在回调内有效；在此同步开启安全作用域并用 UIImage 解码
+        // （自动处理 EXIF 方向、HEIC/P3 转 sRGB），再画进 8-bit RGB 不透明上下文。
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let image = UIImage(contentsOfFile: url.path), image.size.width > 0, image.size.height > 0 else { return nil }
+        return squareOpaqueIconPNG(image: image)
     }
 
     // MARK: Wi-Fi

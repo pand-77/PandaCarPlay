@@ -5,7 +5,7 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       vars:
-        PANDA_VERSION_OFFSET: "5"
+        PANDA_VERSION_OFFSET: "6"
     scripts:
       - name: Select Xcode 16 if available
         script: |
